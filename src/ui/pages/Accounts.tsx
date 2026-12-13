@@ -260,6 +260,9 @@ function AccountEditor({ acc }: { acc: Account }) {
           </p>
           {acc.connectionState === "expired" && <Notice icon="login" kind="bad">認可が切れています。再接続するまで予約は保留されます。</Notice>}
           <div className="actions">
+            {acc.connectionState === "pending" && (
+              <button onClick={async () => { const p = await run(() => client.api.pendingConnection(acc.id)); if (p) setProfile(p); }}>連携先を確認</button>
+            )}
             {acc.connectionState !== "connected" && (
               <button className="primary" onClick={connect}>
                 <Img id="login" className="icon40" decorative />{client.mode === "demo" ? "連携する（模擬）" : "Threadsで認可する"}

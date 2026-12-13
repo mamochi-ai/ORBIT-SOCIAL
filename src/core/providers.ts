@@ -46,7 +46,7 @@ export interface PublishProvider {
   readonly id: "threads";
   me(cred: ProviderCredential): Promise<{ id: string; username: string }>;
   createContainer(cred: ProviderCredential, input: PublishInput): Promise<{ containerId: string }>;
-  containerStatus(cred: ProviderCredential, containerId: string): Promise<"FINISHED" | "IN_PROGRESS" | "ERROR" | "EXPIRED">;
+  containerStatus(cred: ProviderCredential, containerId: string): Promise<"FINISHED" | "IN_PROGRESS" | "ERROR" | "EXPIRED" | "PUBLISHED">;
   publish(cred: ProviderCredential, containerId: string): Promise<{ remoteId: string }>;
   /** 照合用：直近の公開投稿 */
   recentPosts(cred: ProviderCredential, sinceIso: string): Promise<RemotePost[]>;

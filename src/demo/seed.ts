@@ -194,7 +194,7 @@ export function buildDemoSnapshot(): Snapshot {
   // A/B実験（限界マーモット：画像あり9件／画像なし10件、15日経過）
   const expId = did("7", 1);
   const experiments: Experiment[] = [{ ...base(expId, ts("2026-11-28T09:00:00+09:00")), accountId: accounts[0]!.id, hypothesis: "画像を付けると公開24時間後の反応率が上がる", variable: "画像の有無", metric: "reaction_rate_24h", startAt: ts("2026-11-28T09:00:00+09:00"), endAt: ts("2026-12-26T09:00:00+09:00"), minN: 10, status: "running", config: { arms: ["画像あり", "画像なし"] } }];
-  const marmotPosts = posts.filter((p) => p.accountId === accounts[0]!.id && p.state === "published" && p.publishedAt! >= ts("2026-11-28T09:00:00+09:00")).slice(0, 19);
+  const marmotPosts = posts.filter((p) => p.accountId === accounts[0]!.id && p.state === "published" && p.publishedAt! >= ts("2026-11-28T09:00:00+09:00")).sort((a, b) => a.publishedAt!.localeCompare(b.publishedAt!)).slice(0, 19);
   const assignments: Assignment[] = marmotPosts.map((p, i) => ({ ...base(did("8", i + 1)), accountId: accounts[0]!.id, experimentId: expId, postId: p.id, arm: i % 2 === 0 && i < 18 ? "画像あり" : "画像なし" }));
   for (const a of assignments) {
     const p = posts.find((x) => x.id === a.postId)!;

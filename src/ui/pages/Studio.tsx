@@ -73,7 +73,6 @@ function StudioFor({ acc }: { acc: Account }) {
     if (!param || param.startsWith("draft:") || !board.data) return;
     const item = board.data.find((b) => b.post.id === param);
     if (item?.revision) loadPost(item.post, item.revision);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [param, board.data]);
 
   function loadPost(p: Post, r: Revision) {

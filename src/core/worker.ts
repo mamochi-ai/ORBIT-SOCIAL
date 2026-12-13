@@ -170,6 +170,11 @@ export class DeliveryWorker {
         d = (await this.repo.update("deliveries", ownerId, d.id, { stage: "container_created", containerId }))!;
       }
       const status = await this.a.provider.containerStatus(pre.cred, d.containerId!);
+      if (status === "PUBLISHED") {
+        // 既に公開済み（同じコンテナの再公開はしない）→ 照合へ
+        await this.repo.update("deliveries", ownerId, d.id, { stage: "unknown" });
+        return this.reconcile(ownerId, post, { ...d, stage: "unknown" });
+      }
       if (status === "IN_PROGRESS") {
         await this.release(ownerId, d, { nextAttemptAt: new Date(this.clock.now().getTime() + 30_000).toISOString() });
         return "retried";
@@ -240,10 +245,15 @@ export class DeliveryWorker {
       if (secret && rev) {
         const since = new Date(Date.parse(post.scheduledAt ?? this.now()) - HOUR).toISOString();
         const recent = await this.a.provider.recentPosts({ accessToken: secret.accessToken, remoteUserId: secret.remoteUserId }, since);
-        const hit = recent.find((r) => (d.remoteId && r.remoteId === d.remoteId) || normalizeText(r.text) === normalizeText(rev.text));
+        let hit = recent.find((r) => (d.remoteId && r.remoteId === d.remoteId) || normalizeText(r.text) === normalizeText(rev.text));
+        if (!hit && d.containerId) {
+          // コンテナの状態が PUBLISHED なら公開済みと判定（外部IDは履歴で後から補完）
+          const st = await this.a.provider.containerStatus({ accessToken: secret.accessToken, remoteUserId: secret.remoteUserId }, d.containerId).catch(() => null);
+          if (st === "PUBLISHED") hit = { remoteId: d.remoteId ?? "", text: rev.text, createdAt: this.now() };
+        }
         if (hit) {
           await this.repo.update("deliveries", ownerId, d.id, { stage: "published", remoteId: hit.remoteId, leaseOwner: null, leaseUntil: null, lastError: null });
-          await this.repo.update("posts", ownerId, post.id, { state: "published", publishedAt: hit.createdAt, remotePostId: hit.remoteId, reason: null });
+          await this.repo.update("posts", ownerId, post.id, { state: "published", publishedAt: hit.createdAt, remotePostId: hit.remoteId || null, reason: hit.remoteId ? null : "公開済み（コンテナ状態で確認。外部IDは未取得）" });
           return "published";
         }
       }

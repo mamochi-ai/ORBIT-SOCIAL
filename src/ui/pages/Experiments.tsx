@@ -90,6 +90,7 @@ function ExperimentCard({ e }: { e: Experiment }) {
             </tbody>
           </table>
           {ev.data.reasons.length > 0 && <Notice icon="collecting">保留理由：{ev.data.reasons.join("／")}</Notice>}
+          {ev.data.reasons.length === 0 && <Notice icon="goal" kind="info">観察基準（各群10件以上・14日以上）に到達しました。</Notice>}
           <small className="muted">{ev.data.note}</small>
           {e.status !== "applied" && ev.data.status === "ready" && (
             <div className="actions mt">

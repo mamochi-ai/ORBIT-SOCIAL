@@ -9,7 +9,7 @@ export type ApiMethod =
   | "cancel" | "resolveUnknown" | "stop" | "resume" | "sources" | "media" | "addSource" | "addMedia" | "generateDrafts" | "generateImage"
   | "previewCsv" | "importCsv" | "syncRss" | "dashboard" | "insights" | "insightsCsv" | "experiments" | "createExperiment"
   | "evaluateExperiment" | "applyExperiment" | "applyRecommendation" | "revertRecommendation" | "pitches" | "decidePitch" | "ledger"
-  | "addLedger" | "budgetStatus" | "auditLog" | "deleteAccount" | "beginConnect" | "completeConnect" | "confirmConnect";
+  | "addLedger" | "budgetStatus" | "auditLog" | "deleteAccount" | "beginConnect" | "completeConnect" | "confirmConnect" | "pendingConnection";
 
 export type Api = Pick<OrbitService, ApiMethod>;
 

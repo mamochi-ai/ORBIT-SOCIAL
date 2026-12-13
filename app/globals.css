@@ -177,3 +177,11 @@ details summary{cursor:pointer;color:#c3bcff;font-size:13px;min-height:32px;disp
 @media(min-width:951px){header,nav.main button{height:60px}section.title{margin:13px 0}section.title p{display:none}article.dash{padding:14px 20px}article.tip.dash{padding-right:34%}.graph{height:132px}.metrics{margin:10px 0}.slot{padding:3px 0}.slots .row{margin-bottom:4px}.accounts{margin-top:12px}.acct{padding:3px 4px}.head{margin:4px 0}.side{gap:10px}.tip p{margin:5px 0}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media(prefers-reduced-motion:no-preference){.orbit-running{animation:orbitPulse 2.4s ease-in-out infinite}@keyframes orbitPulse{50%{transform:scale(1.045);filter:drop-shadow(0 0 6px #51eab859)}}}
+/* 参照画像の詰まった行間を再現しつつ、タッチ範囲は疑似要素で44px相当を確保 */
+@media(min-width:951px){
+  .tip button,.slots .link,.slot{position:relative}
+  .tip button,.slots .link{min-height:28px}
+  .tip button::after,.slots .link::after{content:"";position:absolute;inset:-8px -4px}
+  .slot{min-height:39px}
+  .slot::after{content:"";position:absolute;inset:-3px 0}
+}

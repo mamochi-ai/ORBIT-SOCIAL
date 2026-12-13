@@ -547,11 +547,11 @@ export class OrbitService {
     if (!acc.noteRssUrl) fail("validation", "RSSのURLが未設定です");
     const fetcher = this.c.adapters.feed ?? fail("not_configured", "RSS取得が未設定です");
     const xml = await fetcher.fetch(acc.noteRssUrl!);
-    const items = parseRss(xml);
+    // 許可ホスト以外の項目は数えず保存もしない
+    const items = parseRss(xml).filter((it) => hostAllowed(it.url, this.c.rssAllowedHosts ?? ["note.com"]));
     const known = await this.sources(accountId);
     const { fresh, markRead } = newItems(items, known, known.length === 0);
     for (const it of [...markRead, ...fresh]) {
-      if (!hostAllowed(it.url, this.c.rssAllowedHosts ?? ["note.com"])) continue;
       try {
         await this.repo.insert("sources", this.owner, { accountId, canonicalUrl: canonicalUrl(it.url), guid: it.guid, title: it.title, excerpt: it.excerpt, checkedAt: this.now(), used: markRead.includes(it) });
       } catch (e) {
@@ -792,6 +792,12 @@ export class OrbitService {
     await this.audit("connection.callback", st!.accountId);
     return { accountId: st!.accountId, remoteId: me.id, username: me.username, scopes: tok.scopes };
   }
+  /** 確認待ちの連携先（IDとユーザー名のみ。トークンは返さない） */
+  async pendingConnection(accountId: string) {
+    await this.account(accountId);
+    const conn = (await this.repo.list("connections", this.owner, { accountId, connectionState: "pending" }))[0];
+    return conn ? { remoteId: conn.remoteId ?? "", username: conn.username ?? "", scopes: conn.scopes } : null;
+  }
   /** 本人が表示されたIDとユーザー名を確認して紐付けを確定 */
   async confirmConnect(accountId: string, remoteId: string) {
     const acc = await this.account(accountId);
@@ -801,6 +807,33 @@ export class OrbitService {
     await this.repo.update("connections", this.owner, conn!.id, { connectionState: "connected" });
     await this.audit("connection.confirm", accountId);
     return this.account(accountId);
+  }
+
+  /** 期限7日以内の認可を更新（失敗時は接続を expired にし、予約を保留する） */
+  async refreshTokens(): Promise<number> {
+    const oauth = this.c.adapters.oauth;
+    if (!oauth) return 0;
+    const soon = new Date(this.c.clock.now().getTime() + 7 * 86_400_000).toISOString();
+    let n = 0;
+    for (const conn of await this.repo.list("connections", this.owner, { connectionState: "connected" })) {
+      if (!conn.expiresAt || conn.expiresAt > soon) continue;
+      const cred = await this.c.adapters.secrets.get(this.owner, conn.secretRef);
+      try {
+        if (!cred || conn.expiresAt <= this.now()) throw new Error("expired");
+        const r = await oauth.refresh(cred.accessToken);
+        const expiresAt = new Date(this.c.clock.now().getTime() + r.expiresInSec * 1000).toISOString();
+        const ref = await this.c.adapters.secrets.put(this.owner, { accessToken: r.accessToken, remoteUserId: cred.remoteUserId, expiresAt });
+        await this.repo.update("connections", this.owner, conn.id, { secretRef: ref, expiresAt });
+        await this.c.adapters.secrets.remove(this.owner, conn.secretRef);
+        await this.audit("connection.refresh", conn.accountId);
+        n++;
+      } catch {
+        await this.repo.update("connections", this.owner, conn.id, { connectionState: "expired" });
+        await this.repo.update("accounts", this.owner, conn.accountId, { connectionState: "expired" });
+        await this.audit("connection.expired", conn.accountId);
+      }
+    }
+    return n;
   }
 
   // ---------- 定期処理（毎分） ----------
