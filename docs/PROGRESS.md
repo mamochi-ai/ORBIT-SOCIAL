@@ -16,7 +16,7 @@
 | `ASSET-GUIDE.md` | 追加で受領（プロジェクト直下に配置済み） | — |
 | `reference/ORBIT-Dashboard.png` | 追加で受領（配置済み） | 概要画面をこの画像に合わせて再現 |
 | 素材の用途ラベル | `assets.json`／`ASSET-GUIDE.md` の **login・setup・register・persona・empty・collecting・discover・experiment・monetized・quota** の10点で、ラベルが画像内容と1つずつずれている（例：login.webp は扉と鍵の絵なのにラベルは「API上限警告」、quota.webp は警告メーターの絵なのにラベルは「収益化達成」） | **確定（所有者の指示、2026-12-13）**：画像の内容どおりのラベルで使う。ID とパスは変えない。提供資料の原本は書き換えず、原本ラベルは参照用に `src/domain/assets.ts` の `guideLabel` に残す。対応は `tests/unit/assets.test.ts` で固定 |
-| 配色 | `ASSET-GUIDE.md` の背景 `#23272f`・カード `#2d323c` が、`SPEC.md`／参照HTMLの `#11141D`・`#1D2130` と異なる | 完成イメージ（参照HTML・PNG）の配色を採用 |
+| 配色 | `ASSET-GUIDE.md` の背景 `#23272f`・カード `#2d323c` が、`SPEC.md`／参照HTMLの `#11141D`・`#1D2130` と異なる | **確定（所有者の指示、2026-12-13）**：完成イメージ（参照HTML・PNG）と `SPEC.md` の配色を採用 |
 | `START-HERE.md` に記載の資料 | 上記以外は揃っています | — |
 
 ## 既知の制限・今後
