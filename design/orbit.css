@@ -1,0 +1,1 @@
+@media (prefers-reduced-motion:no-preference){.orbit-running{animation:orbitPulse 2.4s ease-in-out infinite}@keyframes orbitPulse{50%{transform:scale(1.045);filter:drop-shadow(0 0 6px #51eab859)}}}

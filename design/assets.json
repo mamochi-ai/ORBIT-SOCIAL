@@ -1,0 +1,227 @@
+[
+  {
+    "id": "logo",
+    "label": "ロゴ",
+    "src": "/orbit/logo.webp"
+  },
+  {
+    "id": "marmot",
+    "label": "限界マーモット",
+    "src": "/orbit/marmot.webp"
+  },
+  {
+    "id": "robot",
+    "label": "AIで作ってみた",
+    "src": "/orbit/robot.webp"
+  },
+  {
+    "id": "room",
+    "label": "間取り研究所",
+    "src": "/orbit/room.webp"
+  },
+  {
+    "id": "japan",
+    "label": "知らない日本",
+    "src": "/orbit/japan.webp"
+  },
+  {
+    "id": "trivia",
+    "label": "1分雑学研究所",
+    "src": "/orbit/trivia.webp"
+  },
+  {
+    "id": "editor",
+    "label": "編集長",
+    "src": "/orbit/editor.webp"
+  },
+  {
+    "id": "write",
+    "label": "文章生成",
+    "src": "/orbit/write.webp"
+  },
+  {
+    "id": "image",
+    "label": "画像生成",
+    "src": "/orbit/image.webp"
+  },
+  {
+    "id": "calendar",
+    "label": "投稿予定",
+    "src": "/orbit/calendar.webp"
+  },
+  {
+    "id": "analytics",
+    "label": "分析",
+    "src": "/orbit/analytics.webp"
+  },
+  {
+    "id": "revenue",
+    "label": "収益",
+    "src": "/orbit/revenue.webp"
+  },
+  {
+    "id": "running",
+    "label": "運転中",
+    "src": "/orbit/running.webp"
+  },
+  {
+    "id": "paused",
+    "label": "一時停止",
+    "src": "/orbit/paused.webp"
+  },
+  {
+    "id": "launch",
+    "label": "新規企画",
+    "src": "/orbit/launch.webp"
+  },
+  {
+    "id": "writer",
+    "label": "ライター",
+    "src": "/orbit/writer.webp"
+  },
+  {
+    "id": "designer",
+    "label": "デザイナー",
+    "src": "/orbit/designer.webp"
+  },
+  {
+    "id": "analyst",
+    "label": "分析担当",
+    "src": "/orbit/analyst.webp"
+  },
+  {
+    "id": "researcher",
+    "label": "調査担当",
+    "src": "/orbit/researcher.webp"
+  },
+  {
+    "id": "manager",
+    "label": "運用管理",
+    "src": "/orbit/manager.webp"
+  },
+  {
+    "id": "accountant",
+    "label": "経理",
+    "src": "/orbit/accountant.webp"
+  },
+  {
+    "id": "thinking",
+    "label": "思考中",
+    "src": "/orbit/thinking.webp"
+  },
+  {
+    "id": "generating",
+    "label": "投稿生成中",
+    "src": "/orbit/generating.webp"
+  },
+  {
+    "id": "success",
+    "label": "投稿完了",
+    "src": "/orbit/success.webp"
+  },
+  {
+    "id": "failed",
+    "label": "投稿失敗",
+    "src": "/orbit/failed.webp"
+  },
+  {
+    "id": "offline",
+    "label": "通信エラー",
+    "src": "/orbit/offline.webp"
+  },
+  {
+    "id": "approval",
+    "label": "承認待ち",
+    "src": "/orbit/approval.webp"
+  },
+  {
+    "id": "goal",
+    "label": "目標達成",
+    "src": "/orbit/goal.webp"
+  },
+  {
+    "id": "followers",
+    "label": "フォロワー増加",
+    "src": "/orbit/followers.webp"
+  },
+  {
+    "id": "trending",
+    "label": "急上昇",
+    "src": "/orbit/trending.webp"
+  },
+  {
+    "id": "login",
+    "label": "API上限警告",
+    "src": "/orbit/login.webp"
+  },
+  {
+    "id": "setup",
+    "label": "ログイン",
+    "src": "/orbit/setup.webp"
+  },
+  {
+    "id": "register",
+    "label": "初期設定",
+    "src": "/orbit/register.webp"
+  },
+  {
+    "id": "persona",
+    "label": "新規登録",
+    "src": "/orbit/persona.webp"
+  },
+  {
+    "id": "empty",
+    "label": "人格設定",
+    "src": "/orbit/empty.webp"
+  },
+  {
+    "id": "collecting",
+    "label": "投稿なし",
+    "src": "/orbit/collecting.webp"
+  },
+  {
+    "id": "discover",
+    "label": "集計中",
+    "src": "/orbit/discover.webp"
+  },
+  {
+    "id": "experiment",
+    "label": "ジャンル発掘",
+    "src": "/orbit/experiment.webp"
+  },
+  {
+    "id": "monetized",
+    "label": "A/Bテスト",
+    "src": "/orbit/monetized.webp"
+  },
+  {
+    "id": "quota",
+    "label": "収益化達成",
+    "src": "/orbit/quota.webp"
+  },
+  {
+    "id": "wordmark",
+    "label": "横型ロゴ",
+    "src": "/orbit/wordmark.webp"
+  },
+  {
+    "id": "splash",
+    "label": "起動画面",
+    "src": "/orbit/splash.webp"
+  },
+  {
+    "id": "backdrop",
+    "label": "背景装飾",
+    "src": "/orbit/backdrop.webp"
+  },
+  {
+    "id": "app-icon",
+    "label": "ホームアイコン",
+    "src": "/orbit/app-icon.webp"
+  },
+  {
+    "id": "favicon",
+    "label": "ファビコン",
+    "src": "/orbit/favicon.webp"
+  }
+]

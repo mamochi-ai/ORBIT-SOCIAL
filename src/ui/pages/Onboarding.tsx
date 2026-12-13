@@ -1,0 +1,132 @@
+"use client";
+/** 初回設定：ログイン、デモ／本番、タイムゾーン、連携。 */
+import { useState } from "react";
+import { Img, Notice, Field } from "../kit";
+import { createHttpClient } from "@/client/httpClient";
+import { ClientError } from "@/client/api";
+
+export interface ConfigStatus {
+  ready: boolean;
+  signedIn: boolean;
+  missing: string[];
+  threads: boolean;
+  ai: boolean;
+  cron: boolean;
+}
+
+export function Onboarding({ initialMode, config, onChoose, onProductionReady }: {
+  initialMode: "demo" | "production" | null;
+  config: ConfigStatus | null;
+  onChoose: (m: "demo" | "production") => void;
+  onProductionReady: () => void;
+}) {
+  const [mode, setMode] = useState<"demo" | "production">(initialMode ?? "demo");
+  const [email, setEmail] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const prodChosen = initialMode === "production";
+
+  async function sendLink() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error("Supabase の公開設定が未設定です");
+      const { createBrowserClient } = await import("@supabase/ssr");
+      const sb = createBrowserClient(url, key);
+      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/auth/callback`, shouldCreateUser: true } });
+      if (error) throw error;
+      setMsg("ログイン用のリンクをメールで送りました。リンクを開くとこの画面に戻ります。");
+    } catch (e) {
+      setMsg(`ログインできません：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function createWorkspace() {
+    setBusy(true);
+    try {
+      await createHttpClient().api.setupWorkspace({ timezone: "Asia/Tokyo" });
+      onProductionReady();
+    } catch (e) {
+      setMsg(e instanceof ClientError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="onboard">
+      <div className="card stack">
+        <Img id="wordmark" alt="ORBIT SOCIAL" className="wordmark" />
+        <div className="row" style={{ justifyContent: "flex-start" }}>
+          <Img id="register" className="icon64" decorative />
+          <div>
+            <h1 style={{ fontSize: 20 }}>初回設定</h1>
+            <small>ログイン → デモ／本番 → タイムゾーン → 連携</small>
+          </div>
+        </div>
+        {!prodChosen && (
+          <>
+            <div className="choice" role="radiogroup" aria-label="利用モード">
+              <button role="radio" aria-checked={mode === "demo"} className={mode === "demo" ? "sel" : ""} onClick={() => setMode("demo")}>
+                <Img id="robot" className="icon48" decorative />
+                <b>デモで試す</b>
+                <small>外部接続・課金なし。5媒体のサンプルで全機能を操作できます</small>
+              </button>
+              <button role="radio" aria-checked={mode === "production"} className={mode === "production" ? "sel" : ""} onClick={() => setMode("production")}>
+                <Img id="setup" className="icon48" decorative />
+                <b>本番で始める</b>
+                <small>0件・自動化停止・有料AI予算0円から開始</small>
+              </button>
+            </div>
+            <Field label="タイムゾーン">
+              <select className="input" value="Asia/Tokyo" disabled aria-describedby="tzhint">
+                <option>Asia/Tokyo（日本時間）</option>
+              </select>
+            </Field>
+            <button className="primary" onClick={() => onChoose(mode)} data-testid="start">
+              {mode === "demo" ? "デモを開始" : "本番の設定へ進む"}
+            </button>
+          </>
+        )}
+        {prodChosen && (
+          <>
+            {config && !config.ready && (
+              <Notice icon="quota" kind="bad">
+                <b>設定不足のため本番を開始できません</b>
+                <ul style={{ margin: "6px 0", paddingLeft: 18 }}>
+                  {config.missing.map((m) => (
+                    <li key={m}>{m}</li>
+                  ))}
+                </ul>
+                <small>デモの数値は表示しません。README の「本番の初回接続」を参照してください。</small>
+              </Notice>
+            )}
+            {config?.ready && !config.signedIn && (
+              <div className="stack">
+                <div className="row" style={{ justifyContent: "flex-start" }}>
+                  <Img id="login" className="icon64" decorative />
+                  <b>ログイン</b>
+                </div>
+                <Field label="メールアドレス">
+                  <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+                </Field>
+                <button className="primary" disabled={busy || !email.includes("@")} onClick={sendLink}>ログインリンクを送る</button>
+              </div>
+            )}
+            {config?.ready && config.signedIn && (
+              <div className="stack">
+                <p>ログイン済みです。初期設定（0件・自動化停止・有料AI予算0円）を作成します。</p>
+                <button className="primary" disabled={busy} onClick={createWorkspace}>初期設定を作成</button>
+              </div>
+            )}
+            {msg && <p role="status">{msg}</p>}
+            <button className="ghost" onClick={() => onChoose("demo")}>デモに切り替える</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

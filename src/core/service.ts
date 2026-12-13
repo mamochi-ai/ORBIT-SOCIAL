@@ -1,0 +1,870 @@
+/**
+ * アプリケーションサービス。デモ（ブラウザ内）と本番（/api）の両方がこれを呼ぶ。
+ * ownerId は呼び出し側がセッションから確定した値のみを渡す。
+ */
+import type {
+  Account, AuditEvent, Job, Lv3Grant, Media, Mode, NewRow, Persona, PersonaRules, Post, Revision, Source, Tables, Workspace,
+} from "@/domain/types";
+import { OrbitError, fail } from "@/domain/errors";
+import { contentHash } from "@/domain/text";
+import { checkContent, type Flag } from "@/domain/checks";
+import { validateRatios, validateAutoAdjust } from "@/domain/persona";
+import { can } from "@/domain/automation";
+import { checkConflicts } from "@/domain/schedule";
+import { summarize, postInsights, toCsv, latestSnapshots, reactionsOf, rate } from "@/domain/analytics";
+import { DAY, HOUR, jstDate, jstMonth, type Clock } from "@/domain/time";
+import { buildPrompt, parseCandidates, PROMPT_VERSION, type DraftCandidate } from "@/domain/generation";
+import { validateCsv } from "@/domain/csv";
+import { assignArm, evaluate, hourBand } from "@/domain/experiments";
+import { summarizeLedger } from "@/domain/ledger";
+import { isDecimal, toYen } from "@/domain/decimal";
+import { parseRss, newItems, canonicalUrl, hostAllowed } from "@/domain/rss";
+import { traceId, uuid } from "@/domain/ids";
+import type { Repo } from "./repo";
+import type { Adapters } from "./providers";
+import { DeliveryWorker } from "./worker";
+
+export interface Ctx {
+  repo: Repo;
+  adapters: Adapters;
+  clock: Clock;
+  ownerId: string;
+  actor: string;
+  mode: Mode;
+  rssAllowedHosts?: string[];
+}
+
+export const STATE_LABEL: Record<Post["state"], string> = {
+  draft: "下書き",
+  review: "要確認",
+  approved: "承認済み",
+  scheduled: "予約済み",
+  publishing: "公開処理中",
+  published: "公開済み",
+  held: "保留",
+  unknown: "送信結果不明",
+  failed: "失敗",
+  cancelled: "取消",
+};
+
+export const HOLD_REASON: Record<string, string> = {
+  stopped: "全体停止中のため保留",
+  account_paused: "アカウント停止中のため保留",
+  overdue: "予定時刻から15分を超えたため保留",
+  disconnected: "Threads連携が切れているため保留",
+  auth_expired: "認可が切れています。再接続してください",
+  account_mismatch: "認可先のアカウントが一致しません。連携を確認してください",
+  image_fetch_failed: "画像を取得できませんでした。画像を確認して再予約してください",
+  not_approved: "承認済みの版ではないため送信しません",
+  daily_cap: "1日の上限件数に達したため保留",
+  auto_send_off: "予約送信スイッチがOFFです",
+  retries_exhausted: "一時障害が続いたため停止（最大3回）",
+  ambiguous: "公開要求後に応答が途切れました。外部の投稿履歴と照合するまで再送しません",
+  edited: "編集されたため旧版の予約を取り消しました",
+};
+
+export const defaultRules = (): PersonaRules => ({
+  schemaVersion: 1, audience: "", tone: "", endings: "", bannedWords: [], avoid: "", imageStyle: "", assetIds: [], cta: "",
+  pillars: [], themeRatios: [{ theme: "基本", pct: 100 }], allowedUrls: [], imagePolicy: "sometimes", needsSource: false,
+});
+
+export class OrbitService {
+  readonly worker: DeliveryWorker;
+  constructor(private c: Ctx) {
+    this.worker = new DeliveryWorker(c.repo, c.adapters, c.clock);
+  }
+  private get repo() {
+    return this.c.repo;
+  }
+  private get owner() {
+    return this.c.ownerId;
+  }
+  private now() {
+    return this.c.clock.now().toISOString();
+  }
+
+  async audit(action: string, target: string, revision: number | null = null, diff: Record<string, unknown> | null = null) {
+    // 秘密・トークン付きURL・本文全文は記録しない
+    const redacted = diff ? redact(diff) : null;
+    await this.repo.insert("audit_events", this.owner, {
+      actor: this.c.actor, action, target, revision, redactedDiff: redacted, traceId: traceId(), occurredAt: this.now(),
+    } as NewRow<AuditEvent>);
+  }
+
+  // ---------- ワークスペース ----------
+  async workspace(): Promise<Workspace | null> {
+    return (await this.repo.list("workspaces", this.owner))[0] ?? null;
+  }
+  async requireWorkspace(): Promise<Workspace> {
+    return (await this.workspace()) ?? fail("not_found", "初回設定が完了していません");
+  }
+  async setupWorkspace(input: { timezone: string }): Promise<Workspace> {
+    const cur = await this.workspace();
+    if (cur) return cur;
+    // 本番の初期状態：0件・自動化停止・有料AI予算0円
+    const ws = await this.repo.insert("workspaces", this.owner, {
+      mode: this.c.mode, globalStop: this.c.mode === "production", stopReason: this.c.mode === "production" ? "初期状態（自動化停止）" : null,
+      timezone: input.timezone, monthlyCapYen: 0, aiTextEnabled: false, aiImageEnabled: false, onboarded: true, version: 1,
+    });
+    await this.audit("workspace.setup", ws.id);
+    return ws;
+  }
+  async updateSettings(patch: Partial<Pick<Workspace, "monthlyCapYen" | "aiTextEnabled" | "aiImageEnabled">>, expectedVersion: number) {
+    const ws = await this.requireWorkspace();
+    if (patch.monthlyCapYen !== undefined && (!Number.isInteger(patch.monthlyCapYen) || patch.monthlyCapYen < 0)) fail("validation", "予算は0以上の整数（円）");
+    const next = await this.repo.update("workspaces", this.owner, ws.id, { ...patch, version: ws.version + 1 }, { version: expectedVersion });
+    if (!next) fail("conflict", "他の端末で設定が更新されました。再読み込みしてください");
+    await this.audit("settings.update", ws.id, null, patch);
+    return next!;
+  }
+
+  // ---------- アカウント ----------
+  async accounts(): Promise<Account[]> {
+    return (await this.repo.list("accounts", this.owner)).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug.localeCompare(b.slug));
+  }
+  async account(id: string): Promise<Account> {
+    return (await this.repo.get("accounts", this.owner, id)) ?? fail("not_found", "アカウントが見つかりません");
+  }
+  async persona(accountId: string): Promise<Persona> {
+    const acc = await this.account(accountId);
+    const ps = await this.repo.list("personas", this.owner, { accountId });
+    return ps.find((p) => p.version === acc.personaVersion) ?? fail("not_found", "人格設定がありません");
+  }
+  async personaHistory(accountId: string) {
+    return (await this.repo.list("personas", this.owner, { accountId })).sort((a, b) => b.version - a.version);
+  }
+
+  async createAccount(input: { name: string; slug: string; avatar: string; rules?: PersonaRules }): Promise<Account> {
+    if (!/^[a-z0-9-]{2,32}$/.test(input.slug)) fail("validation", "slug は英小文字・数字・ハイフン2〜32文字");
+    if ((await this.accounts()).some((a) => a.slug === input.slug)) fail("conflict", "同じ slug のアカウントがあります");
+    const rules = input.rules ?? defaultRules();
+    const v = validateRatios(rules.themeRatios);
+    if (!v.ok) fail("validation", v.message!);
+    // 接続IDの直書きは不可：remoteId/handle は OAuth コールバックでのみ設定
+    const acc = await this.repo.insert("accounts", this.owner, {
+      slug: input.slug, name: input.name, avatar: input.avatar, provider: "threads", remoteId: null, handle: null,
+      connectionState: "unconnected", mode: this.c.mode, paused: true, level: 2, autoSend: false, lv3Grant: null,
+      dailyCap: 2, minIntervalMin: 180, slots: ["07:30", "18:30"], weekdays: [0, 1, 2, 3, 4, 5, 6], monthlyCapYen: 0,
+      personaVersion: 1, noteRssUrl: null, version: 1,
+    });
+    await this.repo.insert("personas", this.owner, { accountId: acc.id, version: 1, rules, promptVersion: PROMPT_VERSION, sampleText: null });
+    await this.audit("account.create", acc.id);
+    return acc;
+  }
+
+  async updateAccount(
+    id: string,
+    patch: Partial<Pick<Account, "name" | "paused" | "level" | "autoSend" | "dailyCap" | "minIntervalMin" | "slots" | "weekdays" | "monthlyCapYen" | "noteRssUrl">> & { lv3Grant?: Lv3Grant | null },
+    expectedVersion: number,
+  ): Promise<Account> {
+    const acc = await this.account(id);
+    const forbidden = Object.keys(patch).filter((k) => ["remoteId", "handle", "connectionState", "ownerId", "provider"].includes(k));
+    if (forbidden.length) fail("validation", "接続IDは直接変更できません");
+    if (patch.level !== undefined && ![1, 2, 3, 4].includes(patch.level)) fail("validation", "レベルは1〜4");
+    const level = patch.level ?? acc.level;
+    const grant = patch.lv3Grant !== undefined ? patch.lv3Grant : acc.lv3Grant;
+    if (level >= 3 && !grant) fail("validation", "Lv.3以上は対象テーマ・日次件数・予算・許可時間を確認して個別に有効化してください");
+    if (level < 3 && patch.lv3Grant === undefined && acc.lv3Grant) patch.lv3Grant = null;
+    if (patch.dailyCap !== undefined && (patch.dailyCap < 1 || patch.dailyCap > 20)) fail("validation", "日次上限は1〜20件");
+    if (patch.slots && patch.slots.some((s) => !/^\d{2}:\d{2}$/.test(s))) fail("validation", "時刻は HH:MM");
+    if (patch.noteRssUrl && !hostAllowed(patch.noteRssUrl, this.c.rssAllowedHosts ?? ["note.com"])) fail("validation", "RSSは許可ホスト（note.com）のみ");
+    if (patch.autoSend && acc.connectionState !== "connected" && this.c.mode === "production") fail("validation", "連携が完了していないため予約送信をONにできません");
+    const next = await this.repo.update("accounts", this.owner, id, { ...patch, version: acc.version + 1 }, { version: expectedVersion });
+    if (!next) fail("conflict", "他の端末で更新されています。再読み込みしてください");
+    if (patch.paused === true) await this.holdScheduled({ accountId: id }, "account_paused");
+    await this.audit("account.update", id, null, patch);
+    return next!;
+  }
+
+  /** 人格・ルールを新しい版として保存（版は追記のみ） */
+  async savePersona(accountId: string, rules: PersonaRules, sampleText: string | null, expectedPersonaVersion: number): Promise<Persona> {
+    const acc = await this.account(accountId);
+    if (acc.personaVersion !== expectedPersonaVersion) fail("conflict", "人格設定が他の端末で更新されています");
+    const v = validateRatios(rules.themeRatios);
+    if (!v.ok) fail("validation", v.message!);
+    const version = acc.personaVersion + 1;
+    const p = await this.repo.insert("personas", this.owner, { accountId, version, rules: { ...rules, schemaVersion: 1 }, promptVersion: PROMPT_VERSION, sampleText });
+    const upd = await this.repo.update("accounts", this.owner, accountId, { personaVersion: version, version: acc.version + 1 }, { personaVersion: expectedPersonaVersion });
+    if (!upd) fail("conflict", "人格設定が他の端末で更新されています");
+    await this.audit("persona.save", accountId, version);
+    return p;
+  }
+
+  /** 試し書き（AI未設定ならルールに沿った定型の確認文のみ。料金は発生しない） */
+  async trialWrite(accountId: string, rules: PersonaRules): Promise<string> {
+    const acc = await this.account(accountId);
+    const theme = rules.themeRatios[0]?.theme ?? "";
+    return `【試し書き】${acc.name}／${rules.tone || "文体未設定"}／テーマ「${theme}」${rules.endings ? `／語尾「${rules.endings}」` : ""}`;
+  }
+
+  // ---------- 連携 ----------
+  async disconnect(accountId: string) {
+    const acc = await this.account(accountId);
+    const conns = await this.repo.list("connections", this.owner, { accountId });
+    for (const cn of conns) {
+      await this.c.adapters.secrets.remove(this.owner, cn.secretRef);
+      await this.repo.update("connections", this.owner, cn.id, { connectionState: "revoked" });
+    }
+    await this.repo.update("accounts", this.owner, accountId, { connectionState: "unconnected", remoteId: null, autoSend: false, version: acc.version + 1 });
+    const held = await this.holdScheduled({ accountId }, "disconnected");
+    await this.audit("connection.disconnect", accountId);
+    return { held };
+  }
+
+  // ---------- 投稿 ----------
+  async posts(filter: { accountId?: string } = {}) {
+    const posts = await this.repo.list("posts", this.owner, filter.accountId ? { accountId: filter.accountId } : undefined);
+    return posts.sort((a, b) => (b.scheduledAt ?? b.updatedAt).localeCompare(a.scheduledAt ?? a.updatedAt));
+  }
+  async post(id: string): Promise<Post> {
+    return (await this.repo.get("posts", this.owner, id)) ?? fail("not_found", "投稿が見つかりません");
+  }
+  async revisions(postId: string): Promise<Revision[]> {
+    return (await this.repo.list("revisions", this.owner, { postId })).sort((a, b) => b.version - a.version);
+  }
+  async currentRevision(post: Post): Promise<Revision> {
+    const r = (await this.repo.list("revisions", this.owner, { postId: post.id, version: post.currentVersion }))[0];
+    return r ?? fail("not_found", "版が見つかりません");
+  }
+
+  private async recentTexts(days = 30) {
+    const since = new Date(this.c.clock.now().getTime() - days * DAY).toISOString();
+    const posts = (await this.repo.list("posts", this.owner)).filter((p) => p.state !== "cancelled" && p.updatedAt >= since);
+    const revs = await this.repo.list("revisions", this.owner);
+    const byKey = new Map(revs.map((r) => [r.postId + ":" + r.version, r]));
+    return posts.flatMap((p) => {
+      const r = byKey.get(p.id + ":" + p.currentVersion);
+      return r ? [{ postId: p.id, text: r.text, hash: r.contentHash }] : [];
+    });
+  }
+
+  private async runChecks(accountId: string, text: string, mediaId: string | null, alt: string | null, sourceIds: string[], selfPostId?: string) {
+    const persona = await this.persona(accountId);
+    const media = mediaId ? await this.repo.get("media", this.owner, mediaId) : null;
+    if (mediaId && !media) fail("validation", "画像が見つかりません");
+    if (media && media.accountId !== accountId) fail("forbidden", "他のアカウントの画像は使えません");
+    const sources: Source[] = [];
+    for (const id of sourceIds) {
+      const s = await this.repo.get("sources", this.owner, id);
+      if (!s || s.accountId !== accountId) fail("validation", "不明な出典です");
+      sources.push(s!);
+    }
+    const rules = { ...persona.rules, allowedUrls: [...persona.rules.allowedUrls, ...sources.map((s) => s.canonicalUrl)] };
+    return checkContent({ text, media, alt, sources, rules, recentTexts: await this.recentTexts(), selfPostId, needsSource: persona.rules.needsSource });
+  }
+
+  async createPost(input: { accountId: string; text: string; mediaId: string | null; alt: string | null; sourceIds: string[]; theme?: string | null; requestId: string }) {
+    await this.account(input.accountId);
+    const dup = (await this.repo.list("jobs", this.owner, { dedupeKey: "post:" + input.requestId }))[0];
+    if (dup) return { post: await this.post(String(dup.result?.postId)), check: null, duplicate: true };
+    const check = await this.runChecks(input.accountId, input.text, input.mediaId, input.alt, input.sourceIds);
+    if (check.blocking) throw new OrbitError("conflict", "過去30日の投稿と完全一致するため作成できません", false, check);
+    const post = await this.repo.insert("posts", this.owner, {
+      accountId: input.accountId, state: check.flags.length ? "review" : "draft", currentVersion: 1, scheduledAt: null, publishedAt: null,
+      remotePostId: null, reason: null, flags: check.flags, theme: input.theme ?? null, experimentArm: null, version: 1,
+    });
+    await this.repo.insert("revisions", this.owner, {
+      accountId: input.accountId, postId: post.id, version: 1, text: input.text, mediaId: input.mediaId, alt: input.alt,
+      sourceIds: input.sourceIds, contentHash: contentHash(input.text, input.mediaId), approvedBy: null, approvedAt: null, approvalMethod: null, rulesVersion: null,
+    });
+    await this.repo.insert("jobs", this.owner, { accountId: input.accountId, kind: "generate", dedupeKey: "post:" + input.requestId, runAt: this.now(), status: "done", payload: {}, result: { postId: post.id } });
+    await this.audit("post.create", post.id, 1);
+    return { post, check, duplicate: false };
+  }
+
+  /** 編集：版を進め、旧承認・予約を無効化 */
+  async editPost(id: string, input: { text: string; mediaId: string | null; alt: string | null; sourceIds?: string[] }, expectedVersion: number) {
+    const post = await this.post(id);
+    if (post.currentVersion !== expectedVersion) fail("conflict", "他の端末で編集されています。最新の版を読み込んでください");
+    if (["publishing", "published", "unknown"].includes(post.state)) fail("conflict", "公開処理中・公開済みの投稿は編集できません");
+    const cur = await this.currentRevision(post);
+    const sourceIds = input.sourceIds ?? cur.sourceIds;
+    const check = await this.runChecks(post.accountId, input.text, input.mediaId, input.alt, sourceIds, post.id);
+    if (check.blocking) throw new OrbitError("conflict", "過去30日の投稿と完全一致します", false, check);
+    const version = post.currentVersion + 1;
+    const wasScheduled = post.state === "scheduled" || post.state === "approved" || post.state === "held";
+    const next = await this.repo.update(
+      "posts", this.owner, id,
+      { currentVersion: version, state: check.flags.length ? "review" : "draft", scheduledAt: null, reason: wasScheduled ? HOLD_REASON.edited! : null, flags: check.flags, version: post.version + 1 },
+      { currentVersion: expectedVersion },
+    );
+    if (!next) fail("conflict", "他の端末で編集されています");
+    await this.repo.insert("revisions", this.owner, {
+      accountId: post.accountId, postId: id, version, text: input.text, mediaId: input.mediaId, alt: input.alt, sourceIds,
+      contentHash: contentHash(input.text, input.mediaId), approvedBy: null, approvedAt: null, approvalMethod: null, rulesVersion: null,
+    });
+    await this.audit("post.edit", id, version);
+    return { post: next!, check };
+  }
+
+  async approve(id: string, version: number, method: "manual" | "auto" = "manual") {
+    const post = await this.post(id);
+    if (post.currentVersion !== version) fail("conflict", "承認しようとした版は最新ではありません");
+    if (!["draft", "review"].includes(post.state)) fail("conflict", `この状態（${STATE_LABEL[post.state]}）では承認できません`);
+    const acc = await this.account(post.accountId);
+    if (method === "auto" && !can(acc, "auto_approve")) fail("forbidden", "このレベルでは自動承認できません");
+    const rev = await this.currentRevision(post);
+    const check = await this.runChecks(post.accountId, rev.text, rev.mediaId, rev.alt, rev.sourceIds, post.id);
+    if (check.blocking) throw new OrbitError("conflict", "過去投稿と完全一致します", false, check);
+    // 自動承認は要確認フラグがあれば不可（人の確認に戻す）
+    if (method === "auto" && check.flags.length) {
+      await this.repo.update("posts", this.owner, id, { state: "review", flags: check.flags });
+      fail("held", "要確認の項目があるため自動承認しません");
+    }
+    const ts = this.now();
+    await this.repo.update("revisions", this.owner, rev.id, { approvedBy: this.c.actor, approvedAt: ts, approvalMethod: method, rulesVersion: acc.personaVersion });
+    const next = await this.repo.update("posts", this.owner, id, { state: "approved", flags: check.flags, reason: null, version: post.version + 1 }, { currentVersion: version });
+    if (!next) fail("conflict", "版が更新されました");
+    await this.audit("post.approve", id, version, { method, flags: check.flags });
+    return next!;
+  }
+
+  async reject(id: string, reason: string) {
+    const post = await this.post(id);
+    if (!["draft", "review", "approved"].includes(post.state)) fail("conflict", "この状態では差戻しできません");
+    const next = await this.repo.update("posts", this.owner, id, { state: "draft", reason: `差戻し：${reason}`, version: post.version + 1 });
+    await this.audit("post.reject", id, post.currentVersion, { reason });
+    return next!;
+  }
+
+  async schedule(id: string, version: number, scheduledAt: string, opts: { force?: boolean } = {}) {
+    const post = await this.post(id);
+    if (post.currentVersion !== version) fail("conflict", "予約しようとした版は最新ではありません");
+    if (!["approved", "held", "scheduled", "failed"].includes(post.state)) fail("conflict", "承認済みの投稿のみ予約できます");
+    const rev = await this.currentRevision(post);
+    if (!rev.approvedAt) fail("conflict", "この版は承認されていません");
+    if (Number.isNaN(Date.parse(scheduledAt))) fail("validation", "日時が不正です");
+    if (Date.parse(scheduledAt) < this.c.clock.now().getTime() - 60_000) fail("validation", "過去の日時には予約できません");
+    const acc = await this.account(post.accountId);
+    const others = (await this.repo.list("posts", this.owner, { accountId: post.accountId }))
+      .filter((p) => p.state === "scheduled" && p.scheduledAt && p.id !== id)
+      .map((p) => ({ id: p.id, accountId: p.accountId, scheduledAt: p.scheduledAt! }));
+    const conflict = checkConflicts({ id, accountId: post.accountId, scheduledAt }, others, acc);
+    if (conflict.messages.length && !opts.force) throw new OrbitError("conflict", conflict.messages.join("／"), false, conflict);
+    let arm = post.experimentArm;
+    const exp = (await this.repo.list("experiments", this.owner, { accountId: post.accountId, status: "running" }))[0];
+    if (exp && !arm) {
+      const asg = await this.repo.list("assignments", this.owner, { experimentId: exp.id });
+      const allPosts = await this.repo.list("posts", this.owner, { accountId: post.accountId });
+      const existing = asg.map((a) => {
+        const p = allPosts.find((x) => x.id === a.postId);
+        const d = new Date(Date.parse(p?.scheduledAt ?? p?.publishedAt ?? scheduledAt) + 9 * HOUR);
+        return { arm: a.arm, weekday: d.getUTCDay(), hourBand: hourBand(d.getUTCHours()) };
+      });
+      const d = new Date(Date.parse(scheduledAt) + 9 * HOUR);
+      arm = assignArm(exp.config.arms, existing, { weekday: d.getUTCDay(), hourBand: hourBand(d.getUTCHours()) });
+      await this.repo.insert("assignments", this.owner, { accountId: post.accountId, experimentId: exp.id, postId: id, arm });
+    }
+    const next = await this.repo.update("posts", this.owner, id, { state: "scheduled", scheduledAt, reason: null, experimentArm: arm, version: post.version + 1 }, { currentVersion: version });
+    if (!next) fail("conflict", "版が更新されました");
+    // 結果不明・失敗の送信記録を再予約で再利用しない（照合済みの unknown のみ明示操作で解除）
+    await this.audit("post.schedule", id, version, { scheduledAt, warnings: conflict.messages });
+    return { post: next!, warnings: conflict.messages };
+  }
+
+  async cancel(id: string) {
+    const post = await this.post(id);
+    if (post.state === "published") {
+      // ローカル取消は外部削除にならない
+      fail("conflict", "公開済みの投稿はアプリ内で取り消しても外部からは削除されません。Threadsで削除してください");
+    }
+    if (post.state === "publishing") fail("conflict", "公開処理中は取り消せません（既送信分は撤回できません）");
+    const next = await this.repo.update("posts", this.owner, id, { state: "cancelled", scheduledAt: null, version: post.version + 1 });
+    await this.audit("post.cancel", id, post.currentVersion);
+    return next!;
+  }
+
+  /** 送信結果不明の投稿：外部で未公開と本人が確認した場合のみ再予約可能にする */
+  async resolveUnknown(id: string, resolution: "confirmed_unpublished" | "confirmed_published", remoteId?: string) {
+    const post = await this.post(id);
+    if (post.state !== "unknown") fail("conflict", "送信結果不明の投稿ではありません");
+    const d = (await this.repo.list("deliveries", this.owner, { postId: id, version: post.currentVersion }))[0];
+    if (resolution === "confirmed_published") {
+      await this.repo.update("posts", this.owner, id, { state: "published", publishedAt: post.scheduledAt ?? this.now(), remotePostId: remoteId ?? null, reason: null });
+      if (d) await this.repo.update("deliveries", this.owner, d.id, { stage: "published", remoteId: remoteId ?? null, leaseOwner: null });
+    } else {
+      await this.repo.update("posts", this.owner, id, { state: "held", reason: "外部で未公開を確認済み。日時を選んで再予約してください" });
+      if (d) await this.repo.update("deliveries", this.owner, d.id, { stage: "reserved", containerId: null, attempt: 0, nextAttemptAt: null, leaseOwner: null, lastError: "本人確認により再送可" });
+    }
+    await this.audit("post.resolve_unknown", id, post.currentVersion, { resolution });
+  }
+
+  // ---------- 停止・再開 ----------
+  private async holdScheduled(filter: { accountId?: string }, reason: string) {
+    const posts = await this.repo.list("posts", this.owner, { state: "scheduled", ...(filter.accountId ? { accountId: filter.accountId } : {}) });
+    for (const p of posts) await this.repo.update("posts", this.owner, p.id, { state: "held", reason: HOLD_REASON[reason] ?? reason });
+    return posts.length;
+  }
+  async stop(scope: "all" | "account", reason: string, accountId?: string) {
+    const ws = await this.requireWorkspace();
+    if (scope === "all") await this.repo.update("workspaces", this.owner, ws.id, { globalStop: true, stopReason: reason || "手動停止", version: ws.version + 1 });
+    else {
+      const acc = await this.account(accountId ?? fail("validation", "accountId が必要です"));
+      await this.repo.update("accounts", this.owner, acc.id, { paused: true, version: acc.version + 1 });
+    }
+    const held = await this.holdScheduled(scope === "all" ? {} : { accountId }, scope === "all" ? "stopped" : "account_paused");
+    const inFlight = (await this.repo.list("posts", this.owner, { state: "publishing" })).filter((p) => scope === "all" || p.accountId === accountId).length;
+    await this.audit("automation.stop", scope === "all" ? ws.id : accountId!, null, { scope, reason });
+    return { held, inFlight, published: (await this.repo.list("posts", this.owner, { state: "published" })).length };
+  }
+  /** 再開：フラグを戻すだけ。保留分は本人が選んで再予約（過去分を一括送信しない） */
+  async resume(scope: "all" | "account", accountId?: string) {
+    const ws = await this.requireWorkspace();
+    if (scope === "all") await this.repo.update("workspaces", this.owner, ws.id, { globalStop: false, stopReason: null, version: ws.version + 1 });
+    else {
+      const acc = await this.account(accountId ?? fail("validation", "accountId が必要です"));
+      await this.repo.update("accounts", this.owner, acc.id, { paused: false, version: acc.version + 1 });
+    }
+    const held = (await this.repo.list("posts", this.owner, { state: "held" })).filter((p) => scope === "all" || p.accountId === accountId).length;
+    const inFlight = (await this.repo.list("posts", this.owner, { state: "publishing" })).length;
+    await this.audit("automation.resume", scope === "all" ? ws.id : accountId!, null, { scope });
+    return { held, inFlight };
+  }
+
+  // ---------- 生成 ----------
+  async sources(accountId: string) {
+    return (await this.repo.list("sources", this.owner, { accountId })).sort((a, b) => b.checkedAt.localeCompare(a.checkedAt));
+  }
+  async media(accountId: string) {
+    return this.repo.list("media", this.owner, { accountId });
+  }
+  async addSource(accountId: string, input: { url: string; title: string; excerpt: string }) {
+    await this.account(accountId);
+    if (!/^https:\/\//.test(input.url)) fail("validation", "https のURLのみ");
+    const url = canonicalUrl(input.url);
+    const s = await this.repo.insert("sources", this.owner, { accountId, canonicalUrl: url, guid: url, title: input.title.slice(0, 200), excerpt: input.excerpt.slice(0, 1000), checkedAt: this.now(), used: false });
+    await this.audit("source.add", s.id);
+    return s;
+  }
+  async addMedia(accountId: string, input: { bytes: Uint8Array; mime: string; alt: string; rights: Media["rights"]; label: string; generated?: boolean }) {
+    await this.account(accountId);
+    if (!["image/jpeg", "image/png", "image/webp"].includes(input.mime)) fail("validation", "JPEG／PNG／WebPのみ");
+    if (input.bytes.byteLength > 8 * 1024 * 1024) fail("validation", "8MB以下にしてください");
+    const { objectKey, sha256 } = await this.c.adapters.media.put(this.owner, input.bytes, input.mime);
+    const m = await this.repo.insert("media", this.owner, { accountId, objectKey, mime: input.mime, sha256, rights: input.rights, alt: input.alt, generated: !!input.generated, label: input.label });
+    await this.audit("media.add", m.id);
+    return m;
+  }
+
+  /** 生成：予算を原子的に予約 → 生成 → スキーマ検査 → 候補3件。AI未設定・0円なら有料処理を呼ばない */
+  async generateDrafts(input: { accountId: string; theme: string; sourceIds: string[]; memo: string; requestId: string }) {
+    const acc = await this.account(input.accountId);
+    if (!can(acc, "draft")) fail("forbidden", "Lv.1 では文章案を作りません（企画のみ）");
+    const ws = await this.requireWorkspace();
+    const prev = (await this.repo.list("jobs", this.owner, { dedupeKey: "gen:" + input.requestId }))[0];
+    if (prev) return prev;
+    const gen = this.c.adapters.text;
+    if (!gen || !ws.aiTextEnabled) fail("not_configured", "文章生成（APIモード）が未設定です。手入力・CSV取込を使ってください");
+    const maxYen = gen!.maxEstimateYen();
+    const job = await this.repo.insert("jobs", this.owner, { accountId: acc.id, kind: "generate", dedupeKey: "gen:" + input.requestId, runAt: this.now(), status: "running", payload: { theme: input.theme }, result: null });
+    const reserve = await this.repo.reserveBudget({ ownerId: this.owner, accountId: acc.id, jobId: job.id, maxYen: maxYen ?? -1, month: jstMonth(this.c.clock.now()), globalCapYen: ws.monthlyCapYen, accountCapYen: acc.monthlyCapYen > 0 ? acc.monthlyCapYen : null });
+    if (!reserve.ok) {
+      const msg = reserve.reason === "unknown_price" ? "単価が不明なため保留しました" : reserve.reason === "cap_zero" ? "有料AI予算が0円のため実行しません" : "月の予算上限を超えるため実行しません";
+      await this.repo.update("jobs", this.owner, job.id, { status: "held", result: { reason: reserve.reason } });
+      throw new OrbitError(reserve.reason === "unknown_price" ? "held" : "budget_exceeded", msg);
+    }
+    const persona = await this.persona(acc.id);
+    const sources = (await this.sources(acc.id)).filter((s) => input.sourceIds.includes(s.id));
+    const prompt = buildPrompt({ accountName: acc.name, rules: persona.rules, theme: input.theme, memo: input.memo, sources: sources.map((s) => ({ id: s.id, title: s.title, excerpt: s.excerpt, url: s.canonicalUrl })), recentTexts: (await this.recentTexts()).map((r) => r.text) });
+    let raw: string, costYen: number;
+    try {
+      ({ raw, costYen } = await gen!.generate(prompt));
+    } catch (e) {
+      await this.settle(reserve.reservationId, 0, job.id, acc.id);
+      await this.repo.update("jobs", this.owner, job.id, { status: "failed", result: { reason: (e as Error).message } });
+      throw new OrbitError("internal", "生成に失敗しました", true);
+    }
+    await this.settle(reserve.reservationId, costYen, job.id, acc.id);
+    const parsed = parseCandidates(raw, sources.map((s) => s.id));
+    if (!parsed.ok) {
+      await this.repo.update("jobs", this.owner, job.id, { status: "held", result: { reason: parsed.reason } });
+      fail("held", `生成結果を保留しました（${parsed.reason}）`);
+    }
+    const recent = await this.recentTexts();
+    const candidates = (parsed as { candidates: DraftCandidate[] }).candidates.map((c) => {
+      const chk = checkContent({ text: c.text, media: null, alt: null, sources, rules: { ...persona.rules, allowedUrls: [...persona.rules.allowedUrls, ...sources.map((s) => s.canonicalUrl)] }, recentTexts: recent, needsSource: persona.rules.needsSource });
+      return { ...c, checkFlags: chk.flags, duplicate: chk.blocking, similarTo: chk.similarTo };
+    });
+    const done = await this.repo.update("jobs", this.owner, job.id, { status: "done", result: { candidates, estimateYen: maxYen, costYen, warn: reserve.warn, generator: gen!.label } });
+    return done!;
+  }
+  async job(id: string): Promise<Job> {
+    return (await this.repo.get("jobs", this.owner, id)) ?? fail("not_found", "ジョブが見つかりません");
+  }
+  private async settle(reservationId: string, costYen: number, jobId: string, accountId: string) {
+    await this.repo.update("reservations", this.owner, reservationId, { state: "settled", maxYen: costYen });
+    if (costYen > 0)
+      await this.repo.insert("ledger", this.owner, { accountId, kind: "cost", date: jstDate(this.c.clock.now()), medium: "AI API", amount: String(costYen), currency: "JPY", rate: "1", yen: String(costYen), estimated: false, externalRef: null, jobId, memo: "生成費用" });
+  }
+
+  async generateImage(input: { accountId: string; brief: string; requestId: string }) {
+    const acc = await this.account(input.accountId);
+    const ws = await this.requireWorkspace();
+    const gen = this.c.adapters.image;
+    if (!gen || !ws.aiImageEnabled) fail("not_configured", "画像生成（APIモード）が未設定です。登録画像を使ってください");
+    const job = await this.repo.insert("jobs", this.owner, { accountId: acc.id, kind: "generate", dedupeKey: "img:" + input.requestId, runAt: this.now(), status: "running", payload: { brief: input.brief }, result: null });
+    const reserve = await this.repo.reserveBudget({ ownerId: this.owner, accountId: acc.id, jobId: job.id, maxYen: gen!.maxEstimateYen() ?? -1, month: jstMonth(this.c.clock.now()), globalCapYen: ws.monthlyCapYen, accountCapYen: acc.monthlyCapYen > 0 ? acc.monthlyCapYen : null });
+    if (!reserve.ok) {
+      await this.repo.update("jobs", this.owner, job.id, { status: "held", result: { reason: reserve.reason } });
+      throw new OrbitError(reserve.reason === "unknown_price" ? "held" : "budget_exceeded", "予算・単価の条件により画像生成を保留しました");
+    }
+    const persona = await this.persona(acc.id);
+    const out = await gen!.generate(input.brief, persona.rules.imageStyle);
+    await this.settle(reserve.reservationId, out.costYen, job.id, acc.id);
+    const m = await this.addMedia(acc.id, { bytes: out.bytes, mime: out.mime, alt: "", rights: "generated", label: `生成画像（${gen!.label}）`, generated: true });
+    await this.repo.update("jobs", this.owner, job.id, { status: "done", result: { mediaId: m.id } });
+    return m;
+  }
+
+  // ---------- CSV 取込 ----------
+  async previewCsv(csv: string) {
+    const accs = await this.accounts();
+    const media = await this.repo.list("media", this.owner);
+    const hashes = new Set((await this.recentTexts()).map((r) => r.hash));
+    return validateCsv(csv, { slugs: accs.map((a) => a.slug), mediaKeys: media.map((m) => m.objectKey), existingHashes: hashes });
+  }
+  async importCsv(csv: string, requestId: string) {
+    const { rows, headerError } = await this.previewCsv(csv);
+    if (headerError) fail("validation", headerError);
+    const bad = rows.filter((r) => r.errors.length || r.duplicateOf !== null);
+    if (bad.length) throw new OrbitError("validation", `${bad.length}行にエラー・重複があります`, false, bad);
+    const accs = await this.accounts();
+    const media = await this.repo.list("media", this.owner);
+    const created: string[] = [];
+    for (const r of rows) {
+      const acc = accs.find((a) => a.slug === r.accountSlug)!;
+      const src = r.sourceUrl ? await this.addSource(acc.id, { url: r.sourceUrl, title: r.sourceUrl, excerpt: "" }) : null;
+      const m = r.mediaKey ? media.find((x) => x.objectKey === r.mediaKey && x.accountId === acc.id) ?? null : null;
+      const { post } = await this.createPost({ accountId: acc.id, text: r.text, mediaId: m?.id ?? null, alt: m?.alt ?? null, sourceIds: src ? [src.id] : [], requestId: `${requestId}:${r.line}` });
+      created.push(post.id);
+    }
+    return { created: created.length };
+  }
+
+  // ---------- note RSS ----------
+  async syncRss(accountId: string) {
+    const acc = await this.account(accountId);
+    if (!acc.noteRssUrl) fail("validation", "RSSのURLが未設定です");
+    const fetcher = this.c.adapters.feed ?? fail("not_configured", "RSS取得が未設定です");
+    const xml = await fetcher.fetch(acc.noteRssUrl!);
+    // 許可ホスト以外の項目は数えず保存もしない
+    const items = parseRss(xml).filter((it) => hostAllowed(it.url, this.c.rssAllowedHosts ?? ["note.com"]));
+    const known = await this.sources(accountId);
+    const { fresh, markRead } = newItems(items, known, known.length === 0);
+    for (const it of [...markRead, ...fresh]) {
+      try {
+        await this.repo.insert("sources", this.owner, { accountId, canonicalUrl: canonicalUrl(it.url), guid: it.guid, title: it.title, excerpt: it.excerpt, checkedAt: this.now(), used: markRead.includes(it) });
+      } catch (e) {
+        if (!(e instanceof OrbitError && e.code === "conflict")) throw e;
+      }
+    }
+    await this.audit("rss.sync", accountId, null, { fresh: fresh.length, markedRead: markRead.length });
+    return { fresh: fresh.length, markedRead: markRead.length };
+  }
+
+  // ---------- ダッシュボード・分析 ----------
+  async dashboard(accountId: string | null, days: 7 | 30) {
+    const accs = await this.accounts();
+    const ids = accountId ? [accountId] : accs.map((a) => a.id);
+    if (accountId && !accs.some((a) => a.id === accountId)) fail("not_found", "アカウントが見つかりません");
+    const [daily, posts, snapshots] = await Promise.all([
+      this.repo.list("account_daily", this.owner), this.repo.list("posts", this.owner), this.repo.list("post_snapshots", this.owner),
+    ]);
+    const today = jstDate(this.c.clock.now());
+    const summary = summarize({ accountIds: ids, days, today, daily, posts, snapshots });
+    const nowIso = this.now();
+    const upcoming = posts
+      .filter((p) => ids.includes(p.accountId) && p.state === "scheduled" && p.scheduledAt && p.scheduledAt >= nowIso)
+      .sort((a, b) => a.scheduledAt!.localeCompare(b.scheduledAt!));
+    const recs = (await this.repo.list("recommendations", this.owner)).filter((r) => ids.includes(r.accountId) && !r.revertedAt);
+    return { today, days, accountIds: ids, summary, upcoming, recommendations: recs, accounts: accs };
+  }
+
+  async insights(f: { accountId?: string; days: number; format?: "all" | "image" | "text"; weekday?: number; hourBand?: number }) {
+    const [posts, revisions, snapshots] = await Promise.all([this.repo.list("posts", this.owner), this.repo.list("revisions", this.owner), this.repo.list("post_snapshots", this.owner)]);
+    const since = new Date(this.c.clock.now().getTime() - f.days * DAY).toISOString();
+    const prevSince = new Date(this.c.clock.now().getTime() - 2 * f.days * DAY).toISOString();
+    const filt = (list: ReturnType<typeof postInsights>) =>
+      list.filter(
+        (x) =>
+          (!f.accountId || x.accountId === f.accountId) &&
+          (!f.format || f.format === "all" || (f.format === "image") === x.hasImage) &&
+          (f.weekday === undefined || x.weekday === f.weekday) &&
+          (f.hourBand === undefined || hourBand(x.hour) === f.hourBand),
+      );
+    const all = filt(postInsights(posts, revisions, snapshots));
+    const cur = all.filter((x) => x.publishedAt >= since);
+    const prev = all.filter((x) => x.publishedAt >= prevSince && x.publishedAt < since);
+    const agg = (xs: typeof cur) => {
+      const withViews = xs.filter((x) => x.views !== null);
+      const views = withViews.length ? withViews.reduce((a, x) => a + x.views!, 0) : null;
+      const rx = xs.filter((x) => x.reactions !== null);
+      const reactions = rx.length ? rx.reduce((a, x) => a + x.reactions!, 0) : null;
+      return { n: xs.length, views, reactions, rate: rate(reactions, views), missing: xs.length - withViews.length };
+    };
+    const syncedAt = snapshots.map((s) => s.observedAt).sort().at(-1) ?? null;
+    return { posts: cur, current: agg(cur), previous: agg(prev), syncedAt };
+  }
+  async insightsCsv(f: Parameters<OrbitService["insights"]>[0]) {
+    const { posts } = await this.insights(f);
+    const accs = await this.accounts();
+    return toCsv([
+      ["account", "published_at", "has_image", "views", "reactions", "reaction_rate", "observed_at", "text"],
+      ...posts.map((p) => [accs.find((a) => a.id === p.accountId)?.slug ?? "", p.publishedAt, p.hasImage ? 1 : 0, p.views, p.reactions, p.rate === null ? null : p.rate.toFixed(4), p.observedAt, p.text]),
+    ]);
+  }
+
+  // ---------- 実験 ----------
+  async experiments() {
+    return this.repo.list("experiments", this.owner);
+  }
+  async createExperiment(input: { accountId: string; hypothesis: string; variable: string; arms: [string, string]; days: number; minN: number }) {
+    await this.account(input.accountId);
+    if (!input.hypothesis.trim() || !input.variable.trim()) fail("validation", "仮説と変更する1要素を入力してください");
+    if ((await this.repo.list("experiments", this.owner, { accountId: input.accountId, status: "running" })).length) fail("conflict", "この媒体では実験が進行中です（1週に1要素）");
+    if (input.days < 14 || input.minN < 10) fail("validation", "観察基準は各群10件以上・14日以上です");
+    const start = this.c.clock.now();
+    const e = await this.repo.insert("experiments", this.owner, {
+      accountId: input.accountId, hypothesis: input.hypothesis, variable: input.variable, metric: "reaction_rate_24h",
+      startAt: start.toISOString(), endAt: new Date(start.getTime() + input.days * DAY).toISOString(), minN: input.minN, status: "running", config: { arms: input.arms },
+    });
+    await this.audit("experiment.create", e.id);
+    return e;
+  }
+  async evaluateExperiment(id: string) {
+    const exp = (await this.repo.get("experiments", this.owner, id)) ?? fail("not_found", "実験が見つかりません");
+    const asg = await this.repo.list("assignments", this.owner, { experimentId: id });
+    const snaps = await this.repo.list("post_snapshots", this.owner, { accountId: exp!.accountId });
+    // 公開24時間後（以降で最も近い）の反応率
+    const values = new Map<string, number | null>();
+    for (const a of asg) {
+      const s = snaps.filter((x) => x.postId === a.postId && x.ageHours >= 24).sort((x, y) => x.ageHours - y.ageHours)[0];
+      values.set(a.postId, s ? rate(reactionsOf(s), s.views) : null);
+    }
+    return evaluate(exp!, asg, values, this.c.clock.now());
+  }
+  /** 方針への適用（推奨として記録し、元に戻せる） */
+  async applyExperiment(id: string, winnerArm: string) {
+    const exp = (await this.repo.get("experiments", this.owner, id)) ?? fail("not_found", "実験が見つかりません");
+    const ev = await this.evaluateExperiment(id);
+    if (ev.status !== "ready") throw new OrbitError("held", "観察基準に達していないため保留です", false, ev.reasons);
+    const persona = await this.persona(exp!.accountId);
+    const after = { imagePolicy: winnerArm.includes("なし") ? "never" : "always" } as const;
+    const rec = await this.repo.insert("recommendations", this.owner, {
+      accountId: exp!.accountId, reason: `実験「${exp!.hypothesis}」の観察結果を方針に反映`, kind: "idea",
+      beforeJson: { imagePolicy: persona.rules.imagePolicy }, afterJson: after, appliedAt: null, revertedAt: null,
+    });
+    await this.applyRecommendation(rec.id);
+    await this.repo.update("experiments", this.owner, id, { status: "applied" });
+    return rec;
+  }
+
+  // ---------- 推奨（編集長の提案・Lv.4の配分調整） ----------
+  async applyRecommendation(id: string, opts: { auto?: boolean } = {}) {
+    const rec = (await this.repo.get("recommendations", this.owner, id)) ?? fail("not_found", "提案が見つかりません");
+    const acc = await this.account(rec!.accountId);
+    const persona = await this.persona(acc.id);
+    if (opts.auto) {
+      if (!can(acc, "auto_adjust")) fail("forbidden", "Lv.4 以外は自動調整しません");
+      const keys = Object.keys(rec!.afterJson);
+      if (keys.some((k) => k !== "themeRatios")) fail("forbidden", "自動変更できるのは許可枠内の配分のみです");
+      const weekAgo = new Date(this.c.clock.now().getTime() - 7 * DAY).toISOString();
+      const recent = (await this.repo.list("recommendations", this.owner, { accountId: acc.id })).filter((r) => r.appliedAt && r.appliedAt >= weekAgo && !r.revertedAt);
+      if (recent.length) fail("forbidden", "自動調整は1週に1要素までです");
+      const err = validateAutoAdjust(persona.rules.themeRatios, rec!.afterJson.themeRatios as PersonaRules["themeRatios"]);
+      if (err) fail("forbidden", err);
+    }
+    const rules = { ...persona.rules, ...(rec!.afterJson as Partial<PersonaRules>) };
+    await this.savePersona(acc.id, rules, persona.sampleText, acc.personaVersion);
+    const r = await this.repo.update("recommendations", this.owner, id, { appliedAt: this.now(), revertedAt: null });
+    await this.audit("recommendation.apply", id, null, { auto: !!opts.auto });
+    return r!;
+  }
+  async revertRecommendation(id: string) {
+    const rec = (await this.repo.get("recommendations", this.owner, id)) ?? fail("not_found", "提案が見つかりません");
+    if (!rec!.appliedAt) fail("conflict", "適用されていません");
+    const acc = await this.account(rec!.accountId);
+    const persona = await this.persona(acc.id);
+    await this.savePersona(acc.id, { ...persona.rules, ...(rec!.beforeJson as Partial<PersonaRules>) }, persona.sampleText, acc.personaVersion);
+    const r = await this.repo.update("recommendations", this.owner, id, { revertedAt: this.now() });
+    await this.audit("recommendation.revert", id);
+    return r!;
+  }
+
+  // ---------- 企画 ----------
+  async pitches() {
+    return (await this.repo.list("pitches", this.owner)).sort((a, b) => b.week.localeCompare(a.week));
+  }
+  async decidePitch(id: string, decision: "adopted" | "held" | "rejected", input?: { slug: string; avatar: string }) {
+    const p = (await this.repo.get("pitches", this.owner, id)) ?? fail("not_found", "企画が見つかりません");
+    if (p!.decision === "adopted") fail("conflict", "採用済みです");
+    let createdAccountId: string | null = null;
+    if (decision === "adopted") {
+      // 採用で未接続・停止の設定だけを作る。SNSアカウント開設は本人が行う
+      const acc = await this.createAccount({
+        name: p!.topic, slug: input?.slug ?? `pitch-${id.slice(0, 6)}`, avatar: input?.avatar ?? "launch",
+        rules: { ...defaultRules(), audience: p!.audience, pillars: [p!.topic], themeRatios: [{ theme: p!.topic, pct: 100 }] },
+      });
+      createdAccountId = acc.id;
+    }
+    const r = await this.repo.update("pitches", this.owner, id, { decision, createdAccountId });
+    await this.audit("pitch.decide", id, null, { decision });
+    return r!;
+  }
+
+  // ---------- 収支 ----------
+  async ledger() {
+    const list = (await this.repo.list("ledger", this.owner)).sort((a, b) => b.date.localeCompare(a.date));
+    return { entries: list, months: summarizeLedger(list) };
+  }
+  async addLedger(input: { date: string; medium: string; kind: "revenue" | "cost"; amount: string; currency: string; rate: string | null; estimated: boolean; memo: string; accountId: string | null }) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) fail("validation", "日付は YYYY-MM-DD");
+    if (!isDecimal(input.amount) || input.amount.startsWith("-")) fail("validation", "金額は0以上の数値");
+    if (input.rate !== null && input.rate !== "" && !isDecimal(input.rate)) fail("validation", "換算レートが不正です");
+    if (!/^[A-Z]{3}$/.test(input.currency)) fail("validation", "通貨は3文字コード（JPY, USD など）");
+    if (input.accountId) await this.account(input.accountId);
+    const rateV = input.currency === "JPY" ? "1" : input.rate || null;
+    const yen = rateV ? toYen(input.amount, rateV) : null;
+    const e = await this.repo.insert("ledger", this.owner, { ...input, rate: rateV, yen, externalRef: null, jobId: null });
+    await this.audit("ledger.add", e.id, null, { kind: input.kind, currency: input.currency });
+    return e;
+  }
+  async budgetStatus() {
+    const ws = await this.requireWorkspace();
+    const month = jstMonth(this.c.clock.now());
+    const res = (await this.repo.list("reservations", this.owner)).filter((r) => r.month === month);
+    const settled = res.filter((r) => r.state === "settled").reduce((a, r) => a + r.maxYen, 0);
+    const reserved = res.filter((r) => r.state === "reserved").reduce((a, r) => a + r.maxYen, 0);
+    return { month, capYen: ws.monthlyCapYen, settledYen: settled, reservedYen: reserved, warn: ws.monthlyCapYen > 0 && settled + reserved >= ws.monthlyCapYen * 0.8 };
+  }
+
+  // ---------- 履歴・削除 ----------
+  async auditLog(limit = 100) {
+    return (await this.repo.list("audit_events", this.owner)).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, limit);
+  }
+  async deleteAccount(id: string) {
+    const acc = await this.account(id);
+    const pub = (await this.repo.list("posts", this.owner, { accountId: id, state: "publishing" })).length;
+    if (pub) fail("conflict", "公開処理中の投稿があるため削除できません");
+    await this.disconnect(id).catch(() => undefined);
+    const scoped: (keyof Tables)[] = ["assignments", "experiments", "post_snapshots", "deliveries", "revisions", "posts", "account_daily", "sources", "media", "recommendations", "personas", "connections", "oauth_states"];
+    for (const t of scoped) for (const r of await this.repo.list(t, this.owner, { accountId: id } as never)) await this.repo.remove(t, this.owner, (r as { id: string }).id);
+    await this.repo.remove("accounts", this.owner, id);
+    await this.audit("account.delete", acc.id);
+  }
+
+  /** 投稿＋現在の版（一覧表示用） */
+  async board(accountId?: string) {
+    const [posts, revs] = await Promise.all([this.posts(accountId ? { accountId } : {}), this.repo.list("revisions", this.owner, accountId ? { accountId } : undefined)]);
+    const byKey = new Map(revs.map((r) => [r.postId + ":" + r.version, r]));
+    return posts.map((p) => ({ post: p, revision: byKey.get(p.id + ":" + p.currentVersion) ?? null }));
+  }
+
+  // ---------- Threads 連携（OAuth） ----------
+  /** 認可URLを返す。state は短命・一回限りで、接続先アカウントに紐付ける */
+  async beginConnect(accountId: string, redirectUri = "/api/threads/callback") {
+    await this.account(accountId);
+    const oauth = this.c.adapters.oauth ?? fail("not_configured", "Threads連携の設定（アプリID・シークレット）が未設定です");
+    const state = randomToken();
+    await this.repo.insert("oauth_states", this.owner, { accountId, stateHash: await sha256Hex(state), expiresAt: new Date(this.c.clock.now().getTime() + 10 * 60_000).toISOString(), usedAt: null });
+    await this.audit("connection.begin", accountId);
+    return { url: oauth!.authorizeUrl(state, redirectUri) };
+  }
+  /** コールバック：state を照合・消費し、本人確認用のプロフィールを返す（紐付けは confirmConnect で確定） */
+  async completeConnect(code: string, state: string, redirectUri = "/api/threads/callback") {
+    const oauth = this.c.adapters.oauth ?? fail("not_configured", "Threads連携が未設定です");
+    const hash = await sha256Hex(state);
+    const st = (await this.repo.list("oauth_states", this.owner, { stateHash: hash }))[0];
+    if (!st) fail("forbidden", "認可要求が見つかりません（state不一致）");
+    if (st!.usedAt) fail("forbidden", "この認可要求は使用済みです");
+    if (st!.expiresAt < this.now()) fail("forbidden", "認可要求の有効期限が切れました");
+    const used = await this.repo.update("oauth_states", this.owner, st!.id, { usedAt: this.now() }, { usedAt: null });
+    if (!used) fail("forbidden", "この認可要求は使用済みです");
+    const tok = await oauth!.exchangeCode(code, redirectUri);
+    const me = await this.c.adapters.provider.me({ accessToken: tok.accessToken, remoteUserId: tok.userId });
+    if (me.id !== tok.userId) fail("forbidden", "認可先のIDが一致しません");
+    const expiresAt = new Date(this.c.clock.now().getTime() + tok.expiresInSec * 1000).toISOString();
+    const secretRef = await this.c.adapters.secrets.put(this.owner, { accessToken: tok.accessToken, remoteUserId: tok.userId, expiresAt });
+    for (const old of await this.repo.list("connections", this.owner, { accountId: st!.accountId, connectionState: "pending" }))
+      await this.repo.update("connections", this.owner, old.id, { connectionState: "revoked" });
+    await this.repo.insert("connections", this.owner, { accountId: st!.accountId, secretRef, scopes: tok.scopes, expiresAt, connectionState: "pending", remoteId: me.id, username: me.username });
+    await this.repo.update("accounts", this.owner, st!.accountId, { connectionState: "pending" });
+    await this.audit("connection.callback", st!.accountId);
+    return { accountId: st!.accountId, remoteId: me.id, username: me.username, scopes: tok.scopes };
+  }
+  /** 確認待ちの連携先（IDとユーザー名のみ。トークンは返さない） */
+  async pendingConnection(accountId: string) {
+    await this.account(accountId);
+    const conn = (await this.repo.list("connections", this.owner, { accountId, connectionState: "pending" }))[0];
+    return conn ? { remoteId: conn.remoteId ?? "", username: conn.username ?? "", scopes: conn.scopes } : null;
+  }
+  /** 本人が表示されたIDとユーザー名を確認して紐付けを確定 */
+  async confirmConnect(accountId: string, remoteId: string) {
+    const acc = await this.account(accountId);
+    const conn = (await this.repo.list("connections", this.owner, { accountId, connectionState: "pending" }))[0];
+    if (!conn || conn.remoteId !== remoteId) fail("conflict", "確認中の連携がありません");
+    await this.repo.update("accounts", this.owner, accountId, { connectionState: "connected", remoteId: conn!.remoteId, handle: conn!.username, version: acc.version + 1 });
+    await this.repo.update("connections", this.owner, conn!.id, { connectionState: "connected" });
+    await this.audit("connection.confirm", accountId);
+    return this.account(accountId);
+  }
+
+  /** 期限7日以内の認可を更新（失敗時は接続を expired にし、予約を保留する） */
+  async refreshTokens(): Promise<number> {
+    const oauth = this.c.adapters.oauth;
+    if (!oauth) return 0;
+    const soon = new Date(this.c.clock.now().getTime() + 7 * 86_400_000).toISOString();
+    let n = 0;
+    for (const conn of await this.repo.list("connections", this.owner, { connectionState: "connected" })) {
+      if (!conn.expiresAt || conn.expiresAt > soon) continue;
+      const cred = await this.c.adapters.secrets.get(this.owner, conn.secretRef);
+      try {
+        if (!cred || conn.expiresAt <= this.now()) throw new Error("expired");
+        const r = await oauth.refresh(cred.accessToken);
+        const expiresAt = new Date(this.c.clock.now().getTime() + r.expiresInSec * 1000).toISOString();
+        const ref = await this.c.adapters.secrets.put(this.owner, { accessToken: r.accessToken, remoteUserId: cred.remoteUserId, expiresAt });
+        await this.repo.update("connections", this.owner, conn.id, { secretRef: ref, expiresAt });
+        await this.c.adapters.secrets.remove(this.owner, conn.secretRef);
+        await this.audit("connection.refresh", conn.accountId);
+        n++;
+      } catch {
+        await this.repo.update("connections", this.owner, conn.id, { connectionState: "expired" });
+        await this.repo.update("accounts", this.owner, conn.accountId, { connectionState: "expired" });
+        await this.audit("connection.expired", conn.accountId);
+      }
+    }
+    return n;
+  }
+
+  // ---------- 定期処理（毎分） ----------
+  async tick(workerId = "w-" + uuid().slice(0, 8)) {
+    const out = await this.worker.runOwner(this.owner, workerId);
+    const synced = await this.worker.syncMetrics(this.owner);
+    return { ...out, synced };
+  }
+}
+
+export function randomToken(bytes = 32): string {
+  const a = new Uint8Array(bytes);
+  globalThis.crypto.getRandomValues(a);
+  return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+export async function sha256Hex(s: string): Promise<string> {
+  const d = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const SECRET_KEYS = /token|secret|password|code|state|authorization|text|body/i;
+export function redact(o: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (SECRET_KEYS.test(k)) out[k] = "[redacted]";
+    else if (typeof v === "string") out[k] = v.replace(/([?&](access_token|token|code|state|sig)=)[^&\s]+/gi, "$1[redacted]").slice(0, 200);
+    else if (v && typeof v === "object" && !Array.isArray(v)) out[k] = redact(v as Record<string, unknown>);
+    else out[k] = v;
+  }
+  return out;
+}
+
+export type { Flag };
+export { latestSnapshots };
