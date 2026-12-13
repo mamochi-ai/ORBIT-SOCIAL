@@ -34,4 +34,11 @@ describe("付属素材", () => {
     const hits = sources.filter((f) => /https?:\/\/[^"'\s]+\.(png|jpe?g|webp|svg|gif)/.test(readFileSync(f, "utf8"))).map((f) => path.relative(root, f));
     expect(hits).toEqual([]);
   });
+  it("ラベルずれの10点は画像の内容どおりのラベルで使う（所有者の決定）", () => {
+    const expected: Record<string, string> = {
+      login: "ログイン", setup: "初期設定", register: "新規登録", persona: "人格設定", empty: "投稿なし",
+      collecting: "集計中", discover: "ジャンル発掘", experiment: "A/Bテスト", monetized: "収益化達成", quota: "API上限警告",
+    };
+    for (const [id, label] of Object.entries(expected)) expect(ASSETS[id as keyof typeof ASSETS].label, id).toBe(label);
+  });
 });

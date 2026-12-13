@@ -1,7 +1,8 @@
 /**
  * 付属素材45点の用途表。ID・配信パスは assets.json と同一。
- * 注: assets.json / ASSET-GUIDE.md の login〜quota の10点は用途ラベルが画像内容と1つずれているため、
- * 画像内容に合わせた用途（purpose）で使用する。原本ラベルは guideLabel に保持。
+ * 注: assets.json / ASSET-GUIDE.md の login〜quota の10点は用途ラベルが画像内容と1つずれている。
+ * 所有者の決定（2026-12-13）により、画像内容どおりのラベル（label・purpose）を正とする。
+ * 提供資料の原本ラベルは参照用に guideLabel に残す（画面では使わない）。
  */
 export const ASSETS = {
   logo: { label: "ロゴ", purpose: "ブランド（ヘッダー）" },
