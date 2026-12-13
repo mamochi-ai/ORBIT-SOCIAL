@@ -11,8 +11,8 @@
 
 | 資料 | 状況 | 対応 |
 |---|---|---|
-| `MASTER-PROMPT.md` | 最初の資料一式に含まれず、全文は `ORBIT-Instructions.txt` で受領。単独のファイルとしては未受領 | 受領した全文に従って実装。リポジトリには置いていません（必要ならファイルとしてご提供ください） |
-| `ACCEPTANCE.md` | 同上 | 同上。結果は `docs/ACCEPTANCE-RESULTS.md` に記録 |
+| `MASTER-PROMPT.md` | 最初の資料一式に含まれず、全文を `ORBIT-Instructions.txt` で先に受領。その後 `ORBIT-Docs.zip` でファイルとして受領（内容は同一） | `docs/MASTER-PROMPT.md` に配置 |
+| `ACCEPTANCE.md` | 同上 | `docs/ACCEPTANCE.md` に配置。結果は `docs/ACCEPTANCE-RESULTS.md` に記録 |
 | `ASSET-GUIDE.md` | 追加で受領（プロジェクト直下に配置済み） | — |
 | `reference/ORBIT-Dashboard.png` | 追加で受領（配置済み） | 概要画面をこの画像に合わせて再現 |
 | 素材の用途ラベル | `assets.json`／`ASSET-GUIDE.md` の **login・setup・register・persona・empty・collecting・discover・experiment・monetized・quota** の10点で、ラベルが画像内容と1つずつずれている（例：login.webp は扉と鍵の絵なのにラベルは「API上限警告」、quota.webp は警告メーターの絵なのにラベルは「収益化達成」） | ID とパスは変えず、画像内容に合う用途で使用。原本ラベルは `src/domain/assets.ts` の `guideLabel` に保持。正しい対応表のご確認をお願いします |

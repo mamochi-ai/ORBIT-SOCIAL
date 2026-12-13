@@ -64,6 +64,24 @@ describe("05 承認後の編集", () => {
   });
 });
 
+describe("05b 承認後の画像変更", () => {
+  it("本文が同じでも画像を変えれば旧版は送れず再承認が必要", async () => {
+    const env = demoEnv();
+    const { post, acc } = await ready(env, "marmot", "画像だけ差し替える確認用の本文です。");
+    const cur = await env.svc.currentRevision(await env.svc.post(post.id));
+    const m = (await env.svc.media(acc.id))[0]!;
+    await env.svc.editPost(post.id, { text: cur.text, mediaId: m.id, alt: "マーモットの画像" }, 1);
+    const p = await env.svc.post(post.id);
+    expect(p.currentVersion).toBe(2);
+    expect(["draft", "review"]).toContain(p.state);
+    expect(p.scheduledAt).toBeNull();
+    env.clock.set(Date.parse("2026-12-14T10:01:00+09:00"));
+    await env.svc.tick();
+    expect(env.provider.publishRequests).toBe(0);
+    await rejects(env.svc.schedule(post.id, 2, T("2026-12-14T11:00:00+09:00")), "conflict"); // 未承認の版は予約不可
+  });
+});
+
 describe("06 二重実行", () => {
   it("同じジョブを2ワーカーが同時に処理しても公開要求は1回以下", async () => {
     const env = demoEnv();

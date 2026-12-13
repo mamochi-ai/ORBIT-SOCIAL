@@ -1,7 +1,7 @@
 # ORBIT SOCIAL
 
 1人の運営者が複数の Threads 媒体を運営するための日本語 PWA です。
-設計は `docs/SPEC.md`、完成イメージは `reference/ORBIT-Dashboard.png`、素材は `public/orbit/`（45点）を使っています。
+実装指示は `docs/MASTER-PROMPT.md`、設計は `docs/SPEC.md`、受け入れ基準は `docs/ACCEPTANCE.md`、完成イメージは `reference/ORBIT-Dashboard.png`、素材は `public/orbit/`（45点）を使っています。
 
 - **デモ**：APIキーなしで全機能を試せます。外部への送信・課金は行いません（模擬アダプター＋仮想時刻）。
 - **本番**：Supabase（認証・DB・保存）、Threads API、有料AI（任意）、note RSS をアダプター経由で接続します。
