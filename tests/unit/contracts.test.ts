@@ -42,6 +42,14 @@ describe("Threads API アダプター", () => {
     expect(calls[1]!.url.pathname).toBe("/access_token");
     expect(calls[1]!.url.searchParams.get("grant_type")).toBe("th_exchange_token");
   });
+  it("17桁の user_id も桁落ちせず文字列で保持する（/me の id と一致させる）", async () => {
+    const raw = (body: string) => new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    const { f } = mockFetch(({ url }) =>
+      url.pathname === "/oauth/access_token" ? raw('{"access_token":"short","token_type":"bearer","user_id":17841405793187218}') : raw('{"access_token":"long","token_type":"bearer","expires_in":5184000}'),
+    );
+    const r = await api(f).exchangeCode("code", "https://example.invalid/cb");
+    expect(r.userId).toBe("17841405793187218");
+  });
   it("テキスト・画像コンテナ作成（alt_text, is_made_with_ai）→ 状態 → 公開", async () => {
     const { f, calls } = mockFetch(({ url }) => {
       if (url.pathname.endsWith("/threads")) return json({ id: "c1" });

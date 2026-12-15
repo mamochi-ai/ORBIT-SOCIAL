@@ -43,7 +43,14 @@ export class ThreadsApi implements PublishProvider, OAuthProvider {
       // 応答なし：公開要求なら結果不明、それ以外は未送信扱い
       throw new ProviderError(phase === "publish" ? "ambiguous" : "transient_unsent", "Threads に接続できませんでした");
     }
-    const json = (await res.json().catch(() => ({}))) as T & GraphError;
+    // user_id などの大きな整数は JS の数値では桁落ちするため、解析前に文字列へ置き換える
+    const raw = await res.text().catch(() => "");
+    let json: T & GraphError;
+    try {
+      json = JSON.parse(raw.replace(/"(user_id|id)"\s*:\s*(\d{15,})/g, '"$1":"$2"')) as T & GraphError;
+    } catch {
+      json = {} as T & GraphError;
+    }
     if (res.ok && !json.error) return json;
     const code = json.error?.code;
     const retryAfter = Number(res.headers.get("retry-after"));
