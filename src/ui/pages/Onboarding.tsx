@@ -1,6 +1,6 @@
 "use client";
 /** 初回設定：ログイン、デモ／本番、タイムゾーン、連携。 */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Img, Notice, Field } from "../kit";
 import { createHttpClient } from "@/client/httpClient";
 import { ClientError } from "@/client/api";
@@ -26,6 +26,16 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
   const [busy, setBusy] = useState(false);
   const prodChosen = initialMode === "production";
 
+  // メールのリンクから戻ったときの失敗理由を表示し、アドレス欄から消す
+  useEffect(() => {
+    const reason = readAuthError(window.location);
+    if (!reason) return;
+    setMsg(authErrorMessage(reason));
+    const u = new URL(window.location.href);
+    for (const k of ["authError", "error", "error_code", "error_description"]) u.searchParams.delete(k);
+    window.history.replaceState(null, "", u.pathname + u.search + (/error/.test(u.hash) ? "" : u.hash));
+  }, []);
+
   async function sendLink() {
     setBusy(true);
     setMsg(null);
@@ -39,7 +49,11 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
       if (error) throw error;
       setMsg("ログイン用のリンクをメールで送りました。リンクを開くとこの画面に戻ります。");
     } catch (e) {
-      setMsg(`ログインできません：${(e as Error).message}`);
+      const err = e as Error & { status?: number };
+      const limited = err.status === 429 || /rate limit/i.test(err.message);
+      setMsg(limited
+        ? "ログインリンクの送信回数が上限に達しました。すでに届いたメールがあればそのリンクを開いてください。届いていなければ、約1時間待ってから1回だけ送り直してください。"
+        : `ログインできません：${err.message}`);
     } finally {
       setBusy(false);
     }
@@ -129,4 +143,24 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
       </div>
     </div>
   );
+}
+
+/** URL（?authError= または Supabase が付ける #error_code= / ?error_code=）から失敗理由を取り出す */
+export function readAuthError(loc: { search: string; hash: string }): string | null {
+  const q = new URLSearchParams(loc.search);
+  const h = new URLSearchParams(loc.hash.replace(/^#/, ""));
+  return q.get("authError") ?? q.get("error_code") ?? h.get("error_code") ?? q.get("error") ?? h.get("error");
+}
+
+/** ログイン失敗理由を、次に何をすればよいか分かる日本語にする */
+export function authErrorMessage(reason: string): string {
+  const r = reason.toLowerCase();
+  if (r.includes("expired") || r === "access_denied")
+    return "ログインリンクの期限が切れているか、すでに使われています。もう一度「ログインリンクを送る」を押し、届いた新しいメールのリンクを開いてください。";
+  if (r.includes("verifier") || r.includes("pkce") || r === "bad_code_verifier" || r === "flow_state_not_found")
+    return "ログインを完了できませんでした。リンクは「ログインリンクを送る」を押したのと同じブラウザ（例：iPad の Safari）で開く必要があります。メールのリンクを長押しして「Safari で開く」を選んでください。必要なら送り直してください。";
+  if (r === "no_code")
+    return "ログインリンクの情報を受け取れませんでした。Supabase の Authentication → URL Configuration の Redirect URLs に、このサイトの /auth/callback が登録されているか確認してください。";
+  if (r === "not_configured") return "サーバーの Supabase 設定が未完了のため、ログインできません。";
+  return `ログインを完了できませんでした（${reason}）。もう一度「ログインリンクを送る」からやり直してください。`;
 }
