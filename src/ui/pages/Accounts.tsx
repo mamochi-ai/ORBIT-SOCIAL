@@ -19,8 +19,23 @@ export function Accounts() {
   const { accounts, selected, select } = useOrbit();
   const [adding, setAdding] = useState(false);
   const acc = accounts.find((a) => a.id === selected) ?? null;
+  const [connectFail, setConnectFail] = useState<string | null>(null);
+  // Threads 認可から戻って失敗していた場合、理由を表示してアドレス欄から消す
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const code = q.get("connectError");
+    if (!code) return;
+    setConnectFail(connectErrorMessage(code, q.get("connectDetail")));
+    window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+  }, []);
   return (
     <div className="stack">
+      {connectFail && (
+        <Notice icon="quota" kind="bad">
+          <b>Threads との連携に失敗しました</b>
+          <p style={{ margin: "4px 0" }}>{connectFail}</p>
+        </Notice>
+      )}
       <article>
         <div className="row">
           <h2>運用中のメディア</h2>
@@ -316,4 +331,14 @@ function GrantDialog({ acc, level, themes, onClose }: { acc: Account; level: Lev
       }}>この範囲で有効化</button>
     </Modal>
   );
+}
+
+/** Threads 連携失敗の理由を、次に何をすればよいか分かる日本語にする */
+export function connectErrorMessage(code: string, detail: string | null): string {
+  const d = detail ? `（詳細：${detail}）` : "";
+  if (code === "unauthenticated") return `ORBIT SOCIAL のログインが切れていました。ログインし直してから、もう一度「Threadsで認可する」を押してください。${d}`;
+  if (code === "forbidden") return `認可の照合に失敗しました。もう一度「Threadsで認可する」を押してください。${d}`;
+  if (code === "not_configured") return `サーバーの Threads 設定（アプリID・シークレット・公開URL）が不足しています。${d}`;
+  if (code.startsWith("provider_")) return `Threads との通信でエラーになりました。Meta のアプリ設定（リダイレクトURL・テスター承認・シークレット）を確認してください。${d}`;
+  return `もう一度お試しください。${d}`;
 }
