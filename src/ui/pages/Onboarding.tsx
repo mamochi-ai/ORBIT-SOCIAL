@@ -39,7 +39,11 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
       if (error) throw error;
       setMsg("ログイン用のリンクをメールで送りました。リンクを開くとこの画面に戻ります。");
     } catch (e) {
-      setMsg(`ログインできません：${(e as Error).message}`);
+      const err = e as Error & { status?: number };
+      const limited = err.status === 429 || /rate limit/i.test(err.message);
+      setMsg(limited
+        ? "ログインリンクの送信回数が上限に達しました。すでに届いたメールがあればそのリンクを開いてください。届いていなければ、約1時間待ってから1回だけ送り直してください。"
+        : `ログインできません：${err.message}`);
     } finally {
       setBusy(false);
     }
