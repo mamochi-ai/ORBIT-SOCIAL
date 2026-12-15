@@ -103,7 +103,7 @@ export class OrbitService {
     if (cur) return cur;
     // 本番の初期状態：0件・自動化停止・有料AI予算0円
     const ws = await this.repo.insert("workspaces", this.owner, {
-      mode: this.c.mode, globalStop: this.c.mode === "production", stopReason: this.c.mode === "production" ? "初期状態（自動化停止）" : null,
+      mode: this.c.mode, globalStop: this.c.mode === "production", stopReason: this.c.mode === "production" ? "初期状態" : null,
       timezone: input.timezone, monthlyCapYen: 0, aiTextEnabled: false, aiImageEnabled: false, onboarded: true, version: 1,
     });
     await this.audit("workspace.setup", ws.id);
