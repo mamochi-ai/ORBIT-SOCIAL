@@ -8,4 +8,4 @@ grant execute on function auth.uid() to anon, authenticated, service_role;
 create schema storage;
 create table storage.buckets (id text primary key, name text, public boolean);
 grant usage on schema public to anon, authenticated, service_role;
-alter default privileges in schema public grant all on tables to authenticated, service_role;
+-- 表の権限はマイグレーションで明示する（既定の自動付与に頼らないことを検証するため、ここでは付与しない）
