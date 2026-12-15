@@ -83,10 +83,16 @@ function AddAccount({ open, onClose }: { open: boolean; onClose: () => void }) {
       setAvatar(s.avatar as AssetId);
     }
   }, [tpl]);
+  const slugOk = /^[a-z0-9-]{2,32}$/.test(slug);
+  const [createErr, setCreateErr] = useState<string | null>(null);
   async function create() {
+    setCreateErr(null);
     const s = DEMO_SPECS[tpl];
     const rules: PersonaRules | undefined = s ? { ...defaultRules(), ...s.rules, assetIds: [s.avatar] } : undefined;
-    const a = await run(() => client.api.createAccount({ name, slug, avatar, rules }), "未接続・停止の状態で作成しました");
+    const a = await run(() => client.api.createAccount({ name, slug, avatar, rules }).catch((e: unknown) => {
+      setCreateErr(e instanceof ClientError ? e.message : String(e)); // モーダルの中にも理由を出す
+      throw e;
+    }), "未接続・停止の状態で作成しました");
     if (a) {
       select(a.id);
       onClose();
@@ -102,7 +108,8 @@ function AddAccount({ open, onClose }: { open: boolean; onClose: () => void }) {
         </select>
       </Field>
       <Field label="表示名"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-      <Field label="識別子（英小文字・数字・ハイフン）"><input value={slug} onChange={(e) => setSlug(e.target.value)} /></Field>
+      <Field label="識別子（英小文字・数字・ハイフン）"><input value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} autoCapitalize="none" autoCorrect="off" spellCheck={false} /></Field>
+      {slug.length > 0 && !slugOk && <small className="warn">識別子は英小文字・数字・ハイフンで2〜32文字にしてください</small>}
       <div className="mediaPick" role="radiogroup" aria-label="アイコン">
         {AVATARS.map((id) => (
           <button key={id} role="radio" aria-checked={avatar === id} className={avatar === id ? "sel" : ""} onClick={() => setAvatar(id)}>
@@ -110,7 +117,8 @@ function AddAccount({ open, onClose }: { open: boolean; onClose: () => void }) {
           </button>
         ))}
       </div>
-      <button className="primary mt" disabled={!name || !slug} onClick={create}>作成</button>
+      {createErr && <small className="warn" role="alert">{createErr}</small>}
+      <button className="primary mt" disabled={!name || !slugOk} onClick={create}>作成</button>
     </Modal>
   );
 }
