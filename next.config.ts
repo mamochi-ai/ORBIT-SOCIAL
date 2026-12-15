@@ -12,6 +12,10 @@ const config: NextConfig = {
   agentRules: false,
   experimental: { agentUpgrade: false },
   poweredByHeader: false,
+  /** Supabase が戻り先の許可外と判断して Site URL（/）に code を付けて戻した場合も、ログインを完了させる */
+  async redirects() {
+    return [{ source: "/", has: [{ type: "query", key: "code" }], destination: "/auth/callback", permanent: false }];
+  },
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
