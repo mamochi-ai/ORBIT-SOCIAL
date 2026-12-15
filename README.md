@@ -19,7 +19,7 @@
 | `src/server` | 本番：環境変数、Supabase リポジトリ、Threads／OpenAI／RSS／Storage／暗号化アダプター、API 共通処理、署名 |
 | `src/client` | API 経路表（クライアントとサーバーで共有、zod 検証）、HTTP クライアント、デモクライアント |
 | `src/ui` | 画面（概要／アカウント／投稿予定／AI編集室／分析／実験／企画／収支／設定、初回設定） |
-| `app` | Next.js App Router。`/api/[...path]`、`/api/health`、`/api/internal/tick`、`/api/threads/callback`、`/auth/callback` |
+| `app` | Next.js App Router。`/api/[...path]`、`/api/health`、`/api/internal/tick`、`/api/threads/callback`、`/api/threads/uninstall`、`/api/threads/delete`、`/auth/callback` |
 | `supabase/migrations` | テーブル・制約・RLS・原子的処理の関数 |
 | `supabase/cron.sql` | 毎分の定期実行（Supabase Cron + pg_net、Vault の秘密を使用） |
 | `tests/unit` | 受け入れ基準・外部契約・素材の自動テスト（vitest） |
@@ -61,7 +61,7 @@ npm run test:e2e    # Playwright（ビルド済みのアプリを port 3100 で�
    - `ORBIT_SECRET_ENCRYPTION_KEY`：`openssl rand -base64 32` で作成した32バイト鍵
    - `ORBIT_INTERNAL_SIGNING_KEY`：定期実行の署名鍵（十分に長い乱数）
 3. **Threads（Meta）アプリ**を作成し、権限 `threads_basic`・`threads_content_publish`・`threads_manage_insights` を申請、
-   リダイレクトURIに `https://<公開URL>/api/threads/callback` を登録して `THREADS_APP_ID`／`THREADS_APP_SECRET` を設定します。
+   リダイレクトURIに `https://<公開URL>/api/threads/callback` を、アンインストール用コールバックに `https://<公開URL>/api/threads/uninstall`、削除用コールバックに `https://<公開URL>/api/threads/delete` を登録して `THREADS_APP_ID`／`THREADS_APP_SECRET` を設定します。
 4. アプリを開き「本番で始める」→ メールでログイン → タイムゾーン（Asia/Tokyo）を確定。
    ワークスペースは **全体停止・予算0円・AIオフ** で作成されます。不足している設定は画面に一覧表示されます（`/api/health` は有無だけを返します）。
 5. アカウントを1つ作成 → 「Threadsで認可する」→ 戻ってきたら「連携先を確認」で、表示された **ID とユーザー名を本人が確認して紐付けを確定**します。
