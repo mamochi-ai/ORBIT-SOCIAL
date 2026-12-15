@@ -36,8 +36,23 @@ do $$ declare n int; begin
   select count(*) into n from public.posts; if n <> 0 then raise exception 'FAIL: RLS leak posts %', n; end if;
   update public.posts set state = 'cancelled' where id = 'b1111111-0000-4000-8000-000000000001';
   get diagnostics n = row_count; if n <> 0 then raise exception 'FAIL: RLS update %', n; end if;
-  select count(*) into n from public.secrets; if n <> 0 then raise exception 'FAIL: secrets visible'; end if;
 end $$;
+-- secrets はログイン中のユーザーに権限そのものがない
+do $$ declare n int; begin
+  begin
+    select count(*) into n from public.secrets;
+    raise exception 'FAIL: secrets readable by authenticated';
+  exception when insufficient_privilege then null; end;
+end $$;
+-- ブラウザ用の anon には表の権限がない
+set role anon;
+do $$ declare n int; begin
+  begin
+    select count(*) into n from public.posts;
+    raise exception 'FAIL: anon can read posts';
+  exception when insufficient_privilege then null; end;
+end $$;
+set role authenticated;
 do $$ begin
   begin
     perform public.orbit_reserve_budget('22222222-2222-4222-8222-222222222222', null, gen_random_uuid(), 1, '2026-12', 100, null);

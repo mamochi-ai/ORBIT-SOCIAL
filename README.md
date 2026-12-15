@@ -54,7 +54,7 @@ npm run test:e2e    # Playwright（ビルド済みのアプリを port 3100 で�
 
 ## 本番の準備（初回接続）
 
-1. **Supabase プロジェクト**を作成し、`supabase/migrations/*.sql` を順に適用します（`supabase db push` または SQL エディター）。
+1. **Supabase プロジェクト**を作成し、`supabase/migrations/*.sql` をファイル名の順に適用します（`supabase db push` または SQL エディター）。作成画面の「新しい表へのAPIアクセスを自動で許可」はオフのままで構いません（必要な権限は `20261215000000_grants.sql` で付与します）。
    認証は「メール（ワンタイムリンク）」を有効にし、リダイレクト先に `https://<公開URL>/auth/callback` を登録します。
 2. **環境変数**を `.env.example` に従ってホストの秘密管理領域に設定します（リポジトリに入れない）。
    - `ORBIT_SECRET_ENCRYPTION_KEY`：`openssl rand -base64 32` で作成した32バイト鍵
