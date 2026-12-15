@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authErrorMessage, readAuthError } from "@/ui/pages/Onboarding";
+import { authErrorMessage, normalizeOtp, readAuthError } from "@/ui/pages/Onboarding";
 
 describe("ログイン失敗理由の表示", () => {
   it("アプリ・Supabase のどちらの形式でも理由を読む", () => {
@@ -12,5 +12,8 @@ describe("ログイン失敗理由の表示", () => {
     expect(authErrorMessage("bad_code_verifier")).toContain("同じブラウザ");
     expect(authErrorMessage("no_code")).toContain("Redirect URLs");
     expect(authErrorMessage("other")).toContain("other");
+  });
+  it("確認コードは全角や空白が混じっても半角数字にする", () => {
+    expect(normalizeOtp(" １２３ 456 ")).toBe("123456");
   });
 });
