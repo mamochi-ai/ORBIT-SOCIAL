@@ -24,6 +24,7 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
   const [email, setEmail] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState("");
   const prodChosen = initialMode === "production";
 
   // メールのリンクから戻ったときの失敗理由を表示し、アドレス欄から消す
@@ -36,18 +37,39 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
     window.history.replaceState(null, "", u.pathname + u.search + (/error/.test(u.hash) ? "" : u.hash));
   }, []);
 
+  async function browserAuth() {
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !key) throw new Error("Supabase の公開設定が未設定です");
+    const { createBrowserClient } = await import("@supabase/ssr");
+    return createBrowserClient(url, key).auth;
+  }
+  /** メールに書かれた確認コードでログインする（リンクを開くブラウザに左右されない） */
+  async function verifyCode() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const auth = await browserAuth();
+      const { error } = await auth.verifyOtp({ email: email.trim(), token: normalizeOtp(code), type: "email" });
+      if (error) throw error;
+      window.location.reload();
+    } catch (e) {
+      const err = e as Error & { status?: number; code?: string };
+      setMsg(/expired|invalid/i.test(`${err.code ?? ""} ${err.message}`)
+        ? "確認コードが違うか、期限切れです。一番新しいメールのコードを入力してください。"
+        : `ログインできません：${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function sendLink() {
     setBusy(true);
     setMsg(null);
     try {
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-      if (!url || !key) throw new Error("Supabase の公開設定が未設定です");
-      const { createBrowserClient } = await import("@supabase/ssr");
-      const sb = createBrowserClient(url, key);
-      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/auth/callback`, shouldCreateUser: true } });
+      const auth = await browserAuth();
+      const { error } = await auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/auth/callback`, shouldCreateUser: true } });
       if (error) throw error;
-      setMsg("ログイン用のリンクをメールで送りました。リンクを開くとこの画面に戻ります。");
+      setMsg("ログイン用のメールを送りました。メールに書かれた確認コードを下に入力するか、リンクを開いてください。");
     } catch (e) {
       const err = e as Error & { status?: number };
       const limited = err.status === 429 || /rate limit/i.test(err.message);
@@ -128,6 +150,10 @@ export function Onboarding({ initialMode, config, onChoose, onProductionReady }:
                   <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
                 </Field>
                 <button className="primary" disabled={busy || !email.includes("@")} onClick={sendLink}>ログインリンクを送る</button>
+                <Field label="メールの確認コード（数字）">
+                  <input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
+                </Field>
+                <button className="primary" disabled={busy || !email.includes("@") || normalizeOtp(code).length < 6} onClick={verifyCode}>コードでログイン</button>
               </div>
             )}
             {config?.ready && config.signedIn && (
@@ -163,4 +189,9 @@ export function authErrorMessage(reason: string): string {
     return "ログインリンクの情報を受け取れませんでした。Supabase の Authentication → URL Configuration の Redirect URLs に、このサイトの /auth/callback が登録されているか確認してください。";
   if (r === "not_configured") return "サーバーの Supabase 設定が未完了のため、ログインできません。";
   return `ログインを完了できませんでした（${reason}）。もう一度「ログインリンクを送る」からやり直してください。`;
+}
+
+/** 確認コードの空白や全角数字を取り除き、半角数字だけにする */
+export function normalizeOtp(raw: string): string {
+  return raw.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/\D/g, "");
 }
