@@ -262,7 +262,11 @@ function StudioFor({ acc }: { acc: Account }) {
                 <MediaButton key={m.id} m={m} sel={draft.mediaId === m.id} onPick={() => setDraft((d) => ({ ...d, mediaId: m.id, alt: d.alt || m.alt }))} />
               ))}
             </div>
-          ) : (
+          ) : null}
+          {imageMode === "registered" && (
+            <MediaUpload accountId={acc.id} onAdded={(m) => setDraft((d) => ({ ...d, mediaId: m.id, alt: m.alt }))} />
+          )}
+          {imageMode === "generate" && (
             <div className="mt">
               <Notice icon="image" kind="info">
                 画像生成は選択した案だけに行い、生成元・利用権・代替文を保存します。{workspace.aiImageEnabled ? "" : "現在は未設定（APIモードOFF）のため利用できません。登録画像を使ってください。"}
@@ -422,5 +426,77 @@ function CsvImport() {
         )}
       </details>
     </article>
+  );
+}
+
+/** 送信上限（Vercel の関数は約4.5MB）に収めるため、大きい画像は長辺2048pxの JPEG に変換する */
+async function prepareImage(file: File): Promise<{ bytes: Uint8Array; mime: string }> {
+  const ok = ["image/jpeg", "image/png", "image/webp"].includes(file.type);
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) throw new Error("画像を読み込めませんでした（JPEG／PNG／WebP を選んでください）");
+  const long = Math.max(bmp.width, bmp.height);
+  if (ok && file.size <= 3_000_000 && long <= 2048) return { bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type };
+  const scale = Math.min(1, 2048 / long);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("画像を変換できませんでした");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  for (const q of [0.88, 0.8, 0.7]) {
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", q));
+    if (blob && blob.size <= 3_000_000) return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/jpeg" };
+  }
+  throw new Error("画像が大きすぎます。別の画像を選んでください");
+}
+
+/** 登録画像の追加：権利の確認と代替文を必須にする */
+function MediaUpload({ accountId, onAdded }: { accountId: string; onAdded: (m: Media) => void }) {
+  const { client, run } = useOrbit();
+  const [file, setFile] = useState<File | null>(null);
+  const [alt, setAlt] = useState("");
+  const [label, setLabel] = useState("");
+  const [rights, setRights] = useState<"owned" | "licensed" | "">("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function upload() {
+    if (!file || !rights) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const img = await prepareImage(file);
+      const m = await run(() => client.api.addMedia(accountId, { ...img, alt: alt.trim(), rights, label: label.trim() || file.name.slice(0, 40) }), "画像を登録しました");
+      if (m) {
+        onAdded(m);
+        setFile(null); setAlt(""); setLabel(""); setRights("");
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="mt">
+      <summary>画像を登録する</summary>
+      <div className="stack mt">
+        <Field label="画像ファイル（JPEG／PNG／WebP）">
+          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setFile(e.target.files?.[0] ?? null)} data-testid="media-file" />
+        </Field>
+        <Field label="名前（一覧に表示）"><input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} /></Field>
+        <Field label="画像の説明（読み上げ用・必須）"><input value={alt} onChange={(e) => setAlt(e.target.value)} maxLength={1000} /></Field>
+        <Field label="画像の権利">
+          <select className="input" value={rights} onChange={(e) => setRights(e.target.value as "owned" | "licensed" | "")}>
+            <option value="">選んでください</option>
+            <option value="owned">自分で撮影・作成した</option>
+            <option value="licensed">利用許諾を得ている</option>
+          </select>
+        </Field>
+        {err && <small className="warn">{err}</small>}
+        <button className="primary" disabled={busy || !file || !alt.trim() || !rights} onClick={upload} data-testid="media-upload">{busy ? "登録中…" : "登録する"}</button>
+      </div>
+    </details>
   );
 }
