@@ -43,7 +43,16 @@
 
 ## 実機確認待ち（外部サービスが必要なもの）
 
-- Threads の OAuth・投稿・照合・指標の実通信（アダプターは公式資料どおりの要求を組み立てることを契約テストで確認済み）。
+- Threads の投稿・照合・指標の実通信（アダプターは公式資料どおりの要求を組み立てることを契約テストで確認済み。外部公開テストは別途許可が必要）。
+- Threads の連携解除・削除コールバックの実受信。
 - OpenAI の文章・画像生成の実通信と実費。
-- Supabase（認証メール、Storage の署名URL、Cron／pg_net／Vault）。
-- iPad 実機での表示と読み上げ（VoiceOver）。
+- Supabase（Storage の署名URL、Cron／pg_net／Vault）。
+- iPad 実機での読み上げ（VoiceOver）。
+
+## 実機で確認済み（2026-12-15〜16、iPad の Safari・本番環境）
+
+- Supabase：マイグレーション適用（RLS 21表・関数3・バケット1）、メールリンクでのログイン（Gmail を Safari で開いた場合）。
+- Vercel：本番公開、`/api/health` が `ready`・`threads`・`signedIn` とも true。
+- 本番の初期設定：0件・全体停止・有料AI予算0円で作成、ダッシュボード表示。
+- Threads：テスター招待の承認、OAuth 認可 → 確認待ち → 本人が ID とユーザー名を確認して紐付け確定（1アカウント）。投稿は未実施。
+- 実機で見つかり修正した不具合：ログイン失敗理由の非表示（PR #3）、連携失敗理由の非表示（PR #5）、17桁の Threads user_id の桁落ちによる ID 不一致（PR #6）。
