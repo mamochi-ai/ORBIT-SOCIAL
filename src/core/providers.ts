@@ -90,6 +90,11 @@ export interface FeedFetcher {
   fetch(url: string): Promise<string>;
 }
 
+/** 資料URLのページ取得（許可ホストのみ） */
+export interface PageFetcher {
+  fetch(url: string, allowedHosts: string[]): Promise<{ finalUrl: string; html: string }>;
+}
+
 export interface Adapters {
   provider: PublishProvider;
   oauth: OAuthProvider | null;
@@ -98,4 +103,5 @@ export interface Adapters {
   image: ImageGenerator | null;
   media: MediaStore;
   feed: FeedFetcher | null;
+  page?: PageFetcher | null;
 }

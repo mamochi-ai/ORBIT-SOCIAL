@@ -14,6 +14,7 @@ import { DbSecretStore, parseKey } from "./adapters/secrets";
 import { SupabaseMediaStore } from "./adapters/storage";
 import { OpenAiImage, OpenAiText } from "./adapters/openai";
 import { SafeFeedFetcher } from "./adapters/feed";
+import { SafePageFetcher } from "./adapters/page";
 
 export function buildAdapters(): Adapters {
   const sb = adminClient();
@@ -29,6 +30,7 @@ export function buildAdapters(): Adapters {
     image: key && im ? new OpenAiImage({ key, model: im, priceYen: env.priceImageYen() }) : null,
     media: new SupabaseMediaStore(sb),
     feed: new SafeFeedFetcher(env.rssHosts()),
+    page: new SafePageFetcher(),
   };
 }
 

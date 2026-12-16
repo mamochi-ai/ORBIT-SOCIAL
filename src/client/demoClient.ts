@@ -4,7 +4,7 @@ import { OrbitService } from "@/core/service";
 import { OrbitError } from "@/domain/errors";
 import { FakeClock, MIN } from "@/domain/time";
 import { buildDemoSnapshot, DEMO_OWNER, DEMO_START } from "@/demo/seed";
-import { DemoFeed, DemoMediaStore, DemoSecretStore, DemoTextGenerator, FakeOAuth, FakeThreads } from "@/demo/fakes";
+import { DemoFeed, DemoPageFetcher, DemoMediaStore, DemoSecretStore, DemoTextGenerator, FakeOAuth, FakeThreads } from "@/demo/fakes";
 import { clearDemo, loadDemo, saveDemo } from "@/demo/store";
 import type { Api, ApiMethod, OrbitClient } from "./api";
 import { ClientError } from "./api";
@@ -23,7 +23,7 @@ export async function createDemoClient(): Promise<OrbitClient> {
   const media = new DemoMediaStore();
   const svc = new OrbitService({
     repo, clock, ownerId: DEMO_OWNER, actor: "owner", mode: "demo",
-    adapters: { provider, oauth: new FakeOAuth(), secrets: new DemoSecretStore(), text: new DemoTextGenerator(), image: null, media, feed: new DemoFeed() },
+    adapters: { provider, oauth: new FakeOAuth(), secrets: new DemoSecretStore(), text: new DemoTextGenerator(), image: null, media, feed: new DemoFeed(), page: new DemoPageFetcher() },
   });
   let queue = Promise.resolve();
   const persist = () => {

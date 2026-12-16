@@ -74,7 +74,8 @@ test.describe("デモの縦の一巡", () => {
     await page.goto("/#/settings");
     await page.getByRole("button", { name: "+1時間" }).click();
     await page.goto("/#/analytics");
-    await expect(page.getByText(text.slice(0, 28))).toBeVisible();
+    // 分析では同じ投稿が一覧と上位表示の2か所に出ることがある
+    await expect(page.getByText(text.slice(0, 28)).first()).toBeVisible();
     expect(external).toEqual([]);
   });
 

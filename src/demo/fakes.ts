@@ -2,11 +2,13 @@
  * 外部接続なしの模擬アダプター（デモ・テスト用）。ネットワーク通信は一切行わない。
  * 障害注入（failures）で認可切れ・画像失敗・一時障害・応答途切れを再現できる。
  */
-import { ProviderError, type FeedFetcher, type ImageGenerator, type MediaStore, type OAuthProvider, type PostMetrics, type ProviderCredential, type ProviderErrorKind, type PublishInput, type PublishProvider, type RemotePost, type SecretStore, type TextGenerator } from "@/core/providers";
+import { ProviderError, type FeedFetcher, type PageFetcher, type ImageGenerator, type MediaStore, type OAuthProvider, type PostMetrics, type ProviderCredential, type ProviderErrorKind, type PublishInput, type PublishProvider, type RemotePost, type SecretStore, type TextGenerator } from "@/core/providers";
 import type { Clock } from "@/domain/time";
 import { HOUR } from "@/domain/time";
 import { contentHash } from "@/domain/text";
 import type { DraftCandidate } from "@/domain/generation";
+import { hostAllowed } from "@/domain/rss";
+import { OrbitError } from "@/domain/errors";
 
 const h = (s: string) => parseInt(contentHash(s).slice(0, 8), 16);
 
@@ -190,6 +192,18 @@ export const DEMO_LINES: Record<string, string[]> = {
   ],
   default: ["{theme}について、今日の気づきを一つ。", "{theme}、あなたはどう思いますか？", "{theme}の小さな記録。"],
 };
+
+/** デモ用の資料URL取得。外部へは送信せず、許可ホストの確認だけ本番と同じに行う */
+export class DemoPageFetcher implements PageFetcher {
+  async fetch(url: string, allowedHosts: string[]) {
+    if (!hostAllowed(url, allowedHosts)) throw new OrbitError("forbidden", `許可URLにないサイトへは取りに行きません（${new URL(url).hostname}）`);
+    const host = new URL(url).hostname;
+    return {
+      finalUrl: url,
+      html: `<html><head><title>${host} の資料（デモ）</title><meta name="description" content="デモ用の資料です。外部には接続していません。"></head><body><main><h1>${host} の資料（デモ）</h1><p>この地域では、あいさつの言葉に土地ごとの言い回しがあります。</p><p>同じ言葉でも、使う場面や相手によって意味合いが変わることがあります。</p></main></body></html>`,
+    };
+  }
+}
 
 export class DemoFeed implements FeedFetcher {
   async fetch(url: string) {

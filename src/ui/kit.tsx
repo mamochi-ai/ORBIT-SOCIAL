@@ -102,6 +102,38 @@ export function NumberInput({ value, onChange, min, max, ...rest }: { value: num
   );
 }
 
+/**
+ * 区切り文字で複数の値を入れる欄（禁止語・許可URLなど）。入力中の文字列は欄の中で持ち、
+ * 区切り（カンマ・読点・改行）を打った直後に消えないようにする。欄を離れたら整えて表示し直す。
+ */
+export function ListInput({ value, onChange, joiner = "、", multiline = false, ...rest }: { value: string[]; onChange: (v: string[]) => void; joiner?: string; multiline?: boolean; "aria-label"?: string; placeholder?: string; "data-testid"?: string }) {
+  const [text, setText] = useState(value.join(joiner));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setText(value.join(joiner));
+  }, [value, joiner]);
+  const parse = (t: string) => t.split(/[,、，\n]/).map((x) => x.trim()).filter(Boolean);
+  const props = {
+    ...rest,
+    value: text,
+    autoCapitalize: "none",
+    autoCorrect: "off",
+    spellCheck: false,
+    onFocus: () => {
+      focused.current = true;
+    },
+    onChange: (e: { target: { value: string } }) => {
+      setText(e.target.value);
+      onChange(parse(e.target.value));
+    },
+    onBlur: () => {
+      focused.current = false;
+      setText(parse(text).join(joiner));
+    },
+  };
+  return multiline ? <textarea {...props} style={{ minHeight: 72 }} /> : <input {...props} />;
+}
+
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
     <label className="field">

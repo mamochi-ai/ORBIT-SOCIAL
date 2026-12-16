@@ -76,6 +76,7 @@ function StudioFor({ acc }: { acc: Account }) {
   const [theme, setTheme] = useState("");
   const [memo, setMemo] = useState("");
   const [noteUrl, setNoteUrl] = useState("");
+  const [fetching, setFetching] = useState(false);
   const [useSources, setUseSources] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [cands, setCands] = useState<{ list: Cand[]; estimateYen: number | null; costYen: number; generator: string } | null>(null);
@@ -135,8 +136,11 @@ function StudioFor({ acc }: { acc: Account }) {
     setFlags(c.checkFlags);
   }
   async function addNote() {
-    const s = await run(() => client.api.addSource(acc.id, { url: noteUrl, title: noteUrl, excerpt: "" }), "資料を追加しました");
+    setFetching(true);
+    const s = await run(() => client.api.addSourceUrl(acc.id, noteUrl.trim()));
+    setFetching(false);
     if (s) {
+      toast(`資料を取り込みました：${s.title.slice(0, 40)}`);
       setUseSources((u) => [...u, s.id]);
       setNoteUrl("");
     }
@@ -223,20 +227,20 @@ function StudioFor({ acc }: { acc: Account }) {
               </Field>
             </div>
             <div>
-              <Field label="note 記事URL（許可済みの実在URLのみ）">
+              <Field label="資料URL（人格設定の「許可URL」にあるサイトのページ）" hint="ページのタイトルと本文の要点を取り込み、AI に資料として渡します。公開する本文にそのまま使うものではありません。">
                 <div className="row" style={{ gap: 6 }}>
-                  <input value={noteUrl} onChange={(e) => setNoteUrl(e.target.value)} placeholder="https://note.com/…" inputMode="url" />
-                  <button className="ghost" disabled={!noteUrl.startsWith("https://")} onClick={addNote}>追加</button>
+                  <input value={noteUrl} onChange={(e) => setNoteUrl(e.target.value)} placeholder="https://…" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} data-testid="source-url" />
+                  <button className="ghost" disabled={fetching || !noteUrl.trim().startsWith("https://")} onClick={addNote} data-testid="source-fetch">{fetching ? "取得中…" : "取り込む"}</button>
                 </div>
               </Field>
               {acc.noteRssUrl && (
                 <button className="link" onClick={() => run(() => client.api.syncRss(acc.id), "RSSを確認しました")}>RSSを確認（新着のみ）</button>
               )}
               <div className="chips" aria-label="使用する資料">
-                {(sources.data ?? []).slice(0, 6).map((s) => (
-                  <label key={s.id} className="check" style={{ minHeight: 32 }}>
+                {(sources.data ?? []).slice(0, 8).map((s) => (
+                  <label key={s.id} className="check" style={{ minHeight: 32 }} title={s.excerpt.slice(0, 200)}>
                     <input type="checkbox" checked={useSources.includes(s.id)} onChange={(e) => setUseSources((u) => (e.target.checked ? [...u, s.id] : u.filter((x) => x !== s.id)))} />
-                    {s.title.slice(0, 24)}
+                    {s.title.slice(0, 24)}{s.used ? "（使用済み）" : ""}
                   </label>
                 ))}
               </div>
