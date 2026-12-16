@@ -488,6 +488,15 @@ export class OrbitService {
     const done = await this.repo.update("jobs", this.owner, job.id, { status: "done", result: { candidates, estimateYen: maxYen, costYen, warn: reserve.warn, generator: gen!.label } });
     return done!;
   }
+  /** 最近つくった案（画面を閉じても見直せるように）。費用をかけて作った結果なので、成功したものを新しい順に返す */
+  async recentDrafts(accountId: string, limit = 3) {
+    await this.account(accountId);
+    const jobs = await this.repo.list("jobs", this.owner, { accountId, kind: "generate", status: "done" });
+    return jobs
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, Math.max(1, Math.min(limit, 5)))
+      .map((j) => ({ id: j.id, createdAt: j.createdAt, theme: String((j.payload as { theme?: unknown }).theme ?? ""), result: j.result }));
+  }
   async job(id: string): Promise<Job> {
     return (await this.repo.get("jobs", this.owner, id)) ?? fail("not_found", "ジョブが見つかりません");
   }

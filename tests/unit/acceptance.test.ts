@@ -308,6 +308,19 @@ describe("11 予算", () => {
     const b = await svc.generateDrafts({ accountId: acc.id, theme: "t", sourceIds: [], memo: "", requestId: "req-same" });
     expect(a.id).toBe(b.id);
     expect((await env.repo.list("ledger", DEMO_OWNER)).filter((l) => l.medium === "AI API").length).toBe(1);
+  });  it("つくった案は画面を閉じても新しい順に取り出せ、追加の生成・課金をしない", async () => {
+    const { env, svc, acc } = await setup(1000, 0, 20);
+    await svc.generateDrafts({ accountId: acc.id, theme: "一回目", sourceIds: [], memo: "", requestId: "req-r1" });
+    env.clock.set(env.clock.now().getTime() + 60_000);
+    await svc.generateDrafts({ accountId: acc.id, theme: "二回目", sourceIds: [], memo: "", requestId: "req-r2" });
+    const ledgerBefore = (await env.repo.list("ledger", DEMO_OWNER)).length;
+    const r = await svc.recentDrafts(acc.id, 3);
+    expect(r.length).toBe(2);
+    expect(r[0]!.theme).toBe("二回目");
+    expect((r[0]!.result as { candidates: unknown[] }).candidates.length).toBe(3);
+    expect((await env.repo.list("ledger", DEMO_OWNER)).length).toBe(ledgerBefore);
+    const other = (await svc.accounts()).find((a) => a.slug !== "marmot")!;
+    expect((await svc.recentDrafts(other.id, 3)).length).toBe(0);
   });
 });
 

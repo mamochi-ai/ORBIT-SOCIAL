@@ -23,6 +23,22 @@ interface Draft {
 }
 const emptyDraft = (text = ""): Draft => ({ postId: null, version: 0, text, mediaId: null, alt: "", sourceIds: [], theme: null });
 const OUTBOX = "orbit.outbox";
+/** 書きかけ（未保存の新しい下書き）を媒体ごとに端末へ一時保存する。サーバーには送らない */
+const WIP = (accountId: string) => `orbit.studio.wip.${accountId}`;
+function readWip(accountId: string): Draft | null {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(WIP(accountId)) : null;
+    if (!raw) return null;
+    const d = JSON.parse(raw) as Partial<Draft>;
+    if (typeof d.text !== "string" || !d.text.trim()) return null;
+    return { ...emptyDraft(d.text), mediaId: typeof d.mediaId === "string" ? d.mediaId : null, alt: typeof d.alt === "string" ? d.alt : "", sourceIds: Array.isArray(d.sourceIds) ? d.sourceIds.filter((x): x is string => typeof x === "string") : [], theme: typeof d.theme === "string" ? d.theme : null };
+  } catch {
+    return null;
+  }
+}
+function fmtJst(iso: string) {
+  return new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
 
 export function Studio() {
   const { accounts, selected, select, param } = useOrbit();
@@ -53,6 +69,8 @@ function StudioFor({ acc }: { acc: Account }) {
   const sources = useLoad(() => client.api.sources(acc.id), [client, acc.id, version]);
   const board = useLoad(() => client.api.board(acc.id), [client, acc.id, version]);
   const budget = useLoad(() => client.api.budgetStatus(), [client, version]);
+  const recent = useLoad(() => client.api.recentDrafts(acc.id, 3), [client, acc.id, version]);
+  const [recentId, setRecentId] = useState<string | null>(null);
   const [mode, setMode] = useState<"ai" | "manual">("ai");
   const [imageMode, setImageMode] = useState<"registered" | "generate">("registered");
   const [theme, setTheme] = useState("");
@@ -62,7 +80,21 @@ function StudioFor({ acc }: { acc: Account }) {
   const [busy, setBusy] = useState(false);
   const [cands, setCands] = useState<{ list: Cand[]; estimateYen: number | null; costYen: number; generator: string } | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
-  const [draft, setDraft] = useState<Draft>(() => emptyDraft(param?.startsWith("draft:") ? decodeURIComponent(param.slice(6)) : ""));
+  const [restoredWip] = useState(() => (param ? null : readWip(acc.id)));
+  const [draft, setDraft] = useState<Draft>(() => restoredWip ?? emptyDraft(param?.startsWith("draft:") ? decodeURIComponent(param.slice(6)) : ""));
+  useEffect(() => {
+    if (restoredWip) toast("保存前の書きかけを戻しました（端末内に保存していたものです）");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // 未保存の新しい下書きは端末内に一時保存（閉じても消えないように）。保存済みの投稿や空欄は残さない
+  useEffect(() => {
+    try {
+      if (!draft.postId && draft.text.trim()) localStorage.setItem(WIP(acc.id), JSON.stringify({ text: draft.text, mediaId: draft.mediaId, alt: draft.alt, sourceIds: draft.sourceIds, theme: draft.theme }));
+      else localStorage.removeItem(WIP(acc.id));
+    } catch {
+      /* 端末の保存領域が使えない場合は何もしない */
+    }
+  }, [acc.id, draft]);
   const [flags, setFlags] = useState<Flag[]>([]);
   const [rejecting, setRejecting] = useState<Post | null>(null);
   const [reason, setReason] = useState("");
@@ -97,7 +129,7 @@ function StudioFor({ acc }: { acc: Account }) {
     }
   }
   function pick(i: number) {
-    const c = cands!.list[i]!;
+    const c = shown!.list[i]!;
     setPicked(i);
     setDraft((d) => ({ ...d, postId: null, version: 0, text: c.text, sourceIds: c.sourceIds, alt: d.alt || c.alt, theme: theme || themes[0] || null }));
     setFlags(c.checkFlags);
@@ -140,6 +172,14 @@ function StudioFor({ acc }: { acc: Account }) {
   const selectedMedia = media.data?.find((m) => m.id === draft.mediaId) ?? null;
   const len = graphemeLength(draft.text);
   const aiReady = workspace.aiTextEnabled && can(acc, "draft");
+  type RecentResult = { candidates?: Cand[]; costYen?: number; generator?: string };
+  const recentList = (recent.data ?? []).filter((j) => Array.isArray((j.result as RecentResult | null)?.candidates));
+  const recentJob = cands ? null : (recentList.find((j) => j.id === recentId) ?? recentList[0] ?? null);
+  const shown = cands
+    ? { list: cands.list, costYen: cands.costYen, generator: cands.generator, from: null as string | null }
+    : recentJob
+      ? { list: (recentJob.result as RecentResult).candidates!, costYen: (recentJob.result as RecentResult).costYen ?? 0, generator: (recentJob.result as RecentResult).generator ?? "", from: recentJob.id }
+      : null;
   const pendingOutbox = typeof localStorage !== "undefined" ? (JSON.parse(localStorage.getItem(OUTBOX) ?? "[]") as unknown[]).length : 0;
 
   return (
@@ -223,11 +263,24 @@ function StudioFor({ acc }: { acc: Account }) {
               編集部が案を考えています…
             </div>
           )}
-          {cands && (
+          {shown && !busy && (
             <div className="stack mt" aria-label="案の比較">
-              <small>{cands.generator}　費用 {cands.costYen}円</small>
+              {shown.from ? (
+                <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <small>前につくった案（費用はかかりません）</small>
+                  {recentList.length > 1 ? (
+                    <select aria-label="前につくった案" value={shown.from} onChange={(e) => { setRecentId(e.target.value); setPicked(null); }} style={{ maxWidth: 320 }}>
+                      {recentList.map((j) => <option key={j.id} value={j.id}>{fmtJst(j.createdAt)}　{j.theme || "テーマなし"}</option>)}
+                    </select>
+                  ) : (
+                    <small>{fmtJst(recentJob!.createdAt)}　{recentJob!.theme || "テーマなし"}</small>
+                  )}
+                </div>
+              ) : (
+                <small>{shown.generator}　費用 {shown.costYen}円</small>
+              )}
               <div className="cols3">
-                {cands.list.map((c, i) => (
+                {shown.list.map((c, i) => (
                   <div key={i} className={`cand ${picked === i ? "sel" : ""}`}>
                     <small>案{i + 1}：{c.angle}</small>
                     <div style={{ whiteSpace: "pre-wrap" }}>{c.text}</div>
