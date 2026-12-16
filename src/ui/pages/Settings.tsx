@@ -97,7 +97,7 @@ export function Settings() {
             {b?.warn && <span className="state warn"><Img id="quota" decorative />80%到達</span>}
           </div>
           <Field label="月の上限（円、JST基準。0なら有料処理を呼びません）">
-            <input type="number" min={0} value={cap} onChange={(e) => setCap(e.target.value)} />
+            <input type="text" inputMode="numeric" pattern="[0-9]*" value={cap} onFocus={(e) => e.currentTarget.select()} onChange={(e) => setCap(e.target.value.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[^0-9]/g, ""))} />
           </Field>
           {b && (
             <>

@@ -91,6 +91,7 @@ dialog p{margin:14px 0}
 .field>span{color:var(--s);font-size:12px}
 input,textarea,select.input{background:#141825;border:1px solid #3a4157;border-radius:10px;color:#fff;padding:10px 12px;min-height:44px;width:100%}
 textarea{min-height:96px;resize:vertical;line-height:1.7}
+input[type=time],input[type=date]{display:block;min-width:0;max-width:100%;-webkit-appearance:none;appearance:none;text-align:left}
 input[type=checkbox],input[type=radio]{width:22px;height:22px;min-height:0;accent-color:#8f80ff}
 .check{display:flex;align-items:center;gap:8px;min-height:44px;color:#e8ecfa;font-size:13px}
 .chips{display:flex;flex-wrap:wrap;gap:6px}

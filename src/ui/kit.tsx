@@ -1,6 +1,6 @@
 "use client";
 /** 共通UI部品。画像は付属素材のみ（object-fit: contain、切り抜きなし）。状態は必ずテキスト併記。 */
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ASSETS, assetSrc, type AssetId } from "@/domain/assets";
 import type { PostState } from "@/domain/types";
 import { STATE_LABEL } from "@/core/service";
@@ -60,6 +60,45 @@ export function Notice({ icon, kind = "warn", children }: { icon: AssetId; kind?
       <Img id={icon} decorative />
       <div>{children}</div>
     </div>
+  );
+}
+
+/**
+ * 数字の入力欄。空にしても 0 が入り直さず、そのまま打ち直せる（iPad で「0」が残る問題の対策）。
+ * 入力中の文字列は欄の中で持ち、数字として読めたときだけ親へ渡す。欄を離れたら確定値を表示し直す。
+ */
+export function NumberInput({ value, onChange, min, max, ...rest }: { value: number; onChange: (n: number) => void; min?: number; max?: number; "aria-label"?: string; style?: CSSProperties; "data-testid"?: string }) {
+  const [text, setText] = useState(String(value));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setText(String(value));
+  }, [value]);
+  return (
+    <input
+      {...rest}
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      autoComplete="off"
+      value={text}
+      onFocus={(e) => {
+        focused.current = true;
+        e.currentTarget.select();
+      }}
+      onChange={(e) => {
+        const t = e.target.value.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[^0-9]/g, "");
+        setText(t);
+        if (t !== "") onChange(Number(t));
+      }}
+      onBlur={() => {
+        focused.current = false;
+        let n = text === "" ? value : Number(text);
+        if (min !== undefined && n < min) n = min;
+        if (max !== undefined && n > max) n = max;
+        if (n !== value) onChange(n);
+        setText(String(n));
+      }}
+    />
   );
 }
 
