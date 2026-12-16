@@ -132,9 +132,13 @@ function AccountEditor({ acc }: { acc: Account }) {
   const [grantOpen, setGrantOpen] = useState<Level | null>(null);
   const [profile, setProfile] = useState<{ remoteId: string; username: string; scopes: string[] } | null>(null);
   const [ops, setOps] = useState({ slots: acc.slots.join(","), dailyCap: acc.dailyCap, minIntervalMin: acc.minIntervalMin, weekdays: acc.weekdays, monthlyCapYen: acc.monthlyCapYen, noteRssUrl: acc.noteRssUrl ?? "" });
+  // 編集中の入力は、保存済みの版が変わったとき（別の版を保存・別端末で更新）だけ読み直す。
+  // 他の操作による再読み込みで入力を消さない。
+  const personaKey = persona.data ? `${persona.data.id}:${persona.data.version}` : null;
   useEffect(() => {
     if (persona.data) setRules(structuredClone(persona.data.rules));
-  }, [persona.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [personaKey]);
   if (!rules || !persona.data) return <p className="sr-only" role="status">読み込み中</p>;
   const ratio = validateRatios(rules.themeRatios);
   const set = <K extends keyof PersonaRules>(k: K, v: PersonaRules[K]) => {
@@ -216,7 +220,14 @@ function AccountEditor({ acc }: { acc: Account }) {
           <b className={ratio.ok ? "ok" : "bad"} role="status">合計 {ratio.total}％ {ratio.ok ? "（OK）" : `— ${ratio.message}`}</b>
         </div>
         <div className="actions mt">
-          <button className="ghost" disabled={!ratio.ok} onClick={async () => setTrial((await run(() => client.api.trialWrite(acc.id, rules))) ?? null)}>試し書き</button>
+          <button className="ghost" disabled={!ratio.ok} onClick={async () => {
+            // 試し書きは確認だけ。画面の再読み込みはしない（入力が保存済みの内容に戻るため）
+            try {
+              setTrial(await client.api.trialWrite(acc.id, rules));
+            } catch (e) {
+              toast(e instanceof ClientError ? e.message : String(e), "bad");
+            }
+          }}>試し書き</button>
           <button className="primary" disabled={!ratio.ok || trial === null} onClick={() => run(() => client.api.savePersona(acc.id, rules, trial, acc.personaVersion), "新しい版として保存しました")} data-testid="save-persona">
             版を保存
           </button>
