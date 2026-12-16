@@ -6,7 +6,7 @@ import type { InjectedFailure } from "@/demo/fakes";
 export type ApiMethod =
   | "workspace" | "setupWorkspace" | "updateSettings" | "accounts" | "persona" | "personaHistory" | "createAccount" | "updateAccount"
   | "savePersona" | "trialWrite" | "disconnect" | "board" | "revisions" | "createPost" | "editPost" | "approve" | "reject" | "schedule"
-  | "cancel" | "resolveUnknown" | "stop" | "resume" | "sources" | "media" | "addSource" | "addMedia" | "generateDrafts" | "generateImage"
+  | "cancel" | "resolveUnknown" | "stop" | "resume" | "sources" | "media" | "addSource" | "addMedia" | "generateDrafts" | "recentDrafts" | "generateImage"
   | "previewCsv" | "importCsv" | "syncRss" | "dashboard" | "insights" | "insightsCsv" | "experiments" | "createExperiment"
   | "evaluateExperiment" | "applyExperiment" | "applyRecommendation" | "revertRecommendation" | "pitches" | "decidePitch" | "ledger"
   | "addLedger" | "budgetStatus" | "auditLog" | "deleteAccount" | "beginConnect" | "completeConnect" | "confirmConnect" | "pendingConnection";

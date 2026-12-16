@@ -124,6 +124,10 @@ export const ROUTES: Record<ApiMethod, Route> = {
     verb: "POST", pattern: "/drafts/generate", encode: (i: object) => ({ path: "/drafts/generate", body: i }),
     decode: (r) => [z.object({ accountId: id, theme: z.string().max(60), sourceIds: z.array(id).max(10), memo: z.string().max(2000), requestId }).strict().parse(r.body)],
   },
+  recentDrafts: {
+    verb: "GET", pattern: "/drafts/recent", encode: (aid: string, limit?: number) => ({ path: "/drafts/recent", query: { accountId: aid, limit: limit ?? 3 } }),
+    decode: (r) => [id.parse(r.query.accountId), z.number().int().min(1).max(5).parse(num(r.query.limit, 3))],
+  },
   generateImage: { verb: "POST", pattern: "/media/generate", encode: (i: object) => ({ path: "/media/generate", body: i }), decode: (r) => [z.object({ accountId: id, brief: z.string().max(300), requestId }).strict().parse(r.body)] },
   previewCsv: { verb: "POST", pattern: "/csv/preview", encode: (csv: string) => ({ path: "/csv/preview", body: { csv } }), decode: (r) => [z.object({ csv: z.string().max(1_000_000) }).parse(r.body).csv] },
   importCsv: { verb: "POST", pattern: "/csv/import", encode: (csv: string, rid: string) => ({ path: "/csv/import", body: { csv, requestId: rid } }), decode: (r) => { const b = z.object({ csv: z.string().max(1_000_000), requestId }).parse(r.body); return [b.csv, b.requestId]; } },
