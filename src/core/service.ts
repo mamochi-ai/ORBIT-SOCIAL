@@ -19,6 +19,7 @@ import { assignArm, evaluate, hourBand } from "@/domain/experiments";
 import { summarizeLedger } from "@/domain/ledger";
 import { isDecimal, toYen } from "@/domain/decimal";
 import { parseRss, newItems, canonicalUrl, hostAllowed } from "@/domain/rss";
+import { extractPageText, allowedHostsFrom } from "@/domain/page";
 import { traceId, uuid } from "@/domain/ids";
 import type { Repo } from "./repo";
 import type { Adapters } from "./providers";
@@ -435,6 +436,33 @@ export class OrbitService {
     const s = await this.repo.insert("sources", this.owner, { accountId, canonicalUrl: url, guid: url, title: input.title.slice(0, 200), excerpt: input.excerpt.slice(0, 1000), checkedAt: this.now(), used: false });
     await this.audit("source.add", s.id);
     return s;
+  }
+  /**
+   * 資料URLの登録：人格設定の「許可URL」にあるサイトのページだけを取得し、タイトルと本文の要点を資料として保存する。
+   * 取り込んだ文章は AI に渡す資料で、公開本文にそのまま使うものではない。同じURLは取り直して更新する。
+   */
+  async addSourceUrl(accountId: string, url: string) {
+    await this.account(accountId);
+    const fetcher = this.c.adapters.page ?? fail("not_configured", "資料URLの取得が使えません");
+    let u: URL;
+    try {
+      u = new URL(url.trim());
+    } catch {
+      return fail("validation", "URLの形式が正しくありません");
+    }
+    if (u.protocol !== "https:") fail("validation", "https で始まるURLだけ登録できます");
+    const persona = await this.persona(accountId);
+    const hosts = allowedHostsFrom(persona.rules.allowedUrls);
+    if (!hostAllowed(u.toString(), hosts)) fail("forbidden", `人格設定の「許可URL」にないサイトです（${u.hostname}）。先に許可URLへ追加してください`);
+    const page = await fetcher!.fetch(u.toString(), hosts);
+    const { title, text } = extractPageText(page.html);
+    if (!text.trim()) fail("validation", "ページから文章を取り出せませんでした");
+    const canonical = canonicalUrl(page.finalUrl);
+    const data = { canonicalUrl: canonical, guid: canonical, title: title || u.hostname, excerpt: text, checkedAt: this.now() };
+    const existing = (await this.repo.list("sources", this.owner, { accountId })).find((s) => s.guid === canonical || s.canonicalUrl === canonical);
+    const saved = existing ? (await this.repo.update("sources", this.owner, existing.id, data))! : await this.repo.insert("sources", this.owner, { accountId, ...data, used: false });
+    await this.audit("source.fetch", saved.id, null, { host: new URL(canonical).hostname, chars: text.length });
+    return saved;
   }
   async addMedia(accountId: string, input: { bytes: Uint8Array; mime: string; alt: string; rights: Media["rights"]; label: string; generated?: boolean }) {
     await this.account(accountId);
@@ -888,7 +916,9 @@ export class OrbitService {
       const theme = pickAutoTheme(g.themes, persona.rules.themeRatios, posts.filter((p) => p.state !== "cancelled" && p.createdAt >= since).map((p) => p.theme));
       let job: Job;
       try {
-        job = await this.generateDrafts({ accountId: acc.id, theme, sourceIds: [], memo: "", requestId: key }, { extraCapYen: g.budgetYen });
+        // 登録済みでまだ使っていない資料があれば、新しいものから2件まで渡す
+        const fresh = (await this.sources(acc.id)).filter((s) => !s.used).slice(0, 2).map((s) => s.id);
+        job = await this.generateDrafts({ accountId: acc.id, theme, sourceIds: fresh, memo: "", requestId: key }, { extraCapYen: g.budgetYen });
       } catch (e) {
         out.generated++;
         out.notes.push(`${acc.name}：${(e as Error).message}`);
@@ -916,6 +946,7 @@ export class OrbitService {
         }
         const approved = await this.approve(post.id, post.currentVersion, "auto");
         await this.schedule(approved.id, approved.currentVersion, slot);
+        for (const sid of chosen.sourceIds) await this.repo.update("sources", this.owner, sid, { used: true });
         out.scheduled++;
         await this.audit("autopilot.schedule", post.id, post.currentVersion, { slot, theme });
       } catch (e) {

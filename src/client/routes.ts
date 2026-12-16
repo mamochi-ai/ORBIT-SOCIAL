@@ -124,6 +124,10 @@ export const ROUTES: Record<ApiMethod, Route> = {
     verb: "POST", pattern: "/drafts/generate", encode: (i: object) => ({ path: "/drafts/generate", body: i }),
     decode: (r) => [z.object({ accountId: id, theme: z.string().max(60), sourceIds: z.array(id).max(10), memo: z.string().max(2000), requestId }).strict().parse(r.body)],
   },
+  addSourceUrl: {
+    verb: "POST", pattern: "/sources/fetch", encode: (aid: string, url: string) => ({ path: "/sources/fetch", body: { accountId: aid, url } }),
+    decode: (r) => { const b = z.object({ accountId: id, url: z.string().url().max(2000) }).strict().parse(r.body); return [b.accountId, b.url]; },
+  },
   recentDrafts: {
     verb: "GET", pattern: "/drafts/recent", encode: (aid: string, limit?: number) => ({ path: "/drafts/recent", query: { accountId: aid, limit: limit ?? 3 } }),
     decode: (r) => [id.parse(r.query.accountId), z.number().int().min(1).max(5).parse(num(r.query.limit, 3))],

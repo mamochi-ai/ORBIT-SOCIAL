@@ -2,7 +2,7 @@
 /** アカウント：読者・文体・語尾・禁止語・画風・素材・CTA・テーマ比率・曜日と時間・上限・レベル。試し書き後に版を保存。 */
 import { useEffect, useState } from "react";
 import { useOrbit, useLoad } from "../state";
-import { Img, Field, Modal, Notice, RunState, Empty, NumberInput } from "../kit";
+import { Img, Field, Modal, Notice, RunState, Empty, NumberInput, ListInput } from "../kit";
 import type { Account, Level, PersonaRules } from "@/domain/types";
 import { ASSET_IDS, type AssetId } from "@/domain/assets";
 import { validateRatios } from "@/domain/persona";
@@ -179,13 +179,13 @@ function AccountEditor({ acc }: { acc: Account }) {
             <Field label="読者"><input value={rules.audience} onChange={(e) => set("audience", e.target.value)} /></Field>
             <Field label="文体"><input value={rules.tone} onChange={(e) => set("tone", e.target.value)} /></Field>
             <Field label="語尾"><input value={rules.endings} onChange={(e) => set("endings", e.target.value)} /></Field>
-            <Field label="禁止語（読点・カンマ区切り）"><input value={rules.bannedWords.join("、")} onChange={(e) => set("bannedWords", list(e.target.value))} /></Field>
+            <Field label="禁止語（読点・カンマ区切り）"><ListInput value={rules.bannedWords} onChange={(v) => set("bannedWords", v)} /></Field>
             <Field label="避ける表現"><input value={rules.avoid} onChange={(e) => set("avoid", e.target.value)} /></Field>
           </div>
           <div>
             <Field label="画風"><input value={rules.imageStyle} onChange={(e) => set("imageStyle", e.target.value)} /></Field>
             <Field label="CTA（任意）"><input value={rules.cta} onChange={(e) => set("cta", e.target.value)} /></Field>
-            <Field label="許可URL（https、カンマ区切り）"><input value={rules.allowedUrls.join(",")} onChange={(e) => set("allowedUrls", list(e.target.value))} /></Field>
+            <Field label="許可URL（https、1行に1つ）" hint="投稿に載せてよいリンク先と、資料URLを取り込めるサイトです"><ListInput multiline joiner={"\n"} value={rules.allowedUrls} onChange={(v) => set("allowedUrls", v)} placeholder="https://…" /></Field>
             <Field label="素材（付属素材ID）">
               <select className="input" value="" onChange={(e) => e.target.value && set("assetIds", [...new Set([...rules.assetIds, e.target.value])])}>
                 <option value="">追加する素材を選ぶ</option>
