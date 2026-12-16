@@ -276,6 +276,21 @@ function AccountEditor({ acc }: { acc: Account }) {
             ))}
           </div>
           {acc.lv3Grant && <small>許可範囲：テーマ {acc.lv3Grant.themes.join("・")}／日次{acc.lv3Grant.dailyCap}件／予算{acc.lv3Grant.budgetYen}円／{acc.lv3Grant.hours.from}〜{acc.lv3Grant.hours.to}</small>}
+          {acc.level >= 3 && acc.lv3Grant && (() => {
+            const missing = [
+              workspace.globalStop && "全体停止を解除",
+              acc.paused && "このアカウントを再開",
+              !acc.autoSend && "予約送信スイッチをON",
+              !workspace.aiTextEnabled && "設定で文章生成（APIモード）をON",
+              acc.connectionState !== "connected" && "Threads と連携",
+              acc.lv3Grant.budgetYen <= 0 && "Lv.3 の予算を1円以上に",
+            ].filter(Boolean) as string[];
+            return missing.length ? (
+              <Notice icon="paused">自動運用は止まっています。動かすには：{missing.join("／")}</Notice>
+            ) : (
+              <Notice icon="approval" kind="info">自動運用中：時間枠の約3時間前〜15分前に案をつくり、要確認がなければ自動で予約します。</Notice>
+            );
+          })()}
           <label className="check mt">
             <input type="checkbox" checked={acc.autoSend} onChange={(e) => update({ autoSend: e.target.checked }, e.target.checked ? "予約送信をONにしました" : "予約送信をOFFにしました")} data-testid="autosend" />
             予約送信スイッチ（{acc.autoSend ? "ON" : "OFF"}）
@@ -331,6 +346,11 @@ function GrantDialog({ acc, level, themes, onClose }: { acc: Account; level: Lev
   return (
     <Modal open={level !== null} onClose={onClose} title={`Lv.${level} を個別に有効化`}>
       <Notice icon="approval">AIが{level === 4 ? "生成・予約・公開に加え、許可枠内の配分を調整" : "設定済みの方針内で生成・予約・公開"}します。人格・費用上限・リンク先・禁止語・レベルは自動変更されません。</Notice>
+      <p style={{ fontSize: 13 }}>
+        動き方：運用ルールの時間枠のうち許可時間内のものについて、<b>約3時間前〜15分前</b>にAIが案を1件つくり、要確認の項目がなければ自動で承認・予約します。
+        予約は公開まで「投稿予定」に表示され、取り消せます。禁止語・類似・事実確認などの要確認がある案は自動承認せず、人の確認待ちになります。
+        全体停止中・このアカウントの停止中・予約送信OFFのときは、生成も課金もしません。
+      </p>
       <p>対象：<b>{acc.name}</b>（全体予算 {workspace.monthlyCapYen.toLocaleString("ja-JP")}円／月）</p>
       <fieldset style={{ border: 0, padding: 0 }}>
         <legend><small>許可テーマ</small></legend>
@@ -340,7 +360,7 @@ function GrantDialog({ acc, level, themes, onClose }: { acc: Account; level: Lev
       </fieldset>
       <div className="cols">
         <Field label="日次件数"><NumberInput min={1} max={20} value={g.dailyCap} onChange={(n) => setG({ ...g, dailyCap: n })} /></Field>
-        <Field label="予算（円／月）"><NumberInput min={0} value={g.budgetYen} onChange={(n) => setG({ ...g, budgetYen: n })} /></Field>
+        <Field label="予算（円／月）" hint="0円では自動生成しません"><NumberInput min={0} value={g.budgetYen} onChange={(n) => setG({ ...g, budgetYen: n })} /></Field>
         <Field label="許可時間（開始）"><input type="time" value={g.from} onChange={(e) => setG({ ...g, from: e.target.value })} /></Field>
         <Field label="許可時間（終了）"><input type="time" value={g.to} onChange={(e) => setG({ ...g, to: e.target.value })} /></Field>
       </div>

@@ -9,10 +9,10 @@ import { OrbitError, fail } from "@/domain/errors";
 import { contentHash } from "@/domain/text";
 import { checkContent, type Flag } from "@/domain/checks";
 import { validateRatios, validateAutoAdjust } from "@/domain/persona";
-import { can } from "@/domain/automation";
+import { can, autoSlotCandidates, pickAutoTheme } from "@/domain/automation";
 import { checkConflicts } from "@/domain/schedule";
 import { summarize, postInsights, toCsv, latestSnapshots, reactionsOf, rate } from "@/domain/analytics";
-import { DAY, HOUR, jstDate, jstMonth, type Clock } from "@/domain/time";
+import { DAY, HOUR, MIN, jstDate, jstMonth, type Clock } from "@/domain/time";
 import { buildPrompt, parseCandidates, PROMPT_VERSION, type DraftCandidate } from "@/domain/generation";
 import { validateCsv } from "@/domain/csv";
 import { assignArm, evaluate, hourBand } from "@/domain/experiments";
@@ -447,7 +447,7 @@ export class OrbitService {
   }
 
   /** 生成：予算を原子的に予約 → 生成 → スキーマ検査 → 候補3件。AI未設定・0円なら有料処理を呼ばない */
-  async generateDrafts(input: { accountId: string; theme: string; sourceIds: string[]; memo: string; requestId: string }) {
+  async generateDrafts(input: { accountId: string; theme: string; sourceIds: string[]; memo: string; requestId: string }, opts: { extraCapYen?: number } = {}) {
     const acc = await this.account(input.accountId);
     if (!can(acc, "draft")) fail("forbidden", "Lv.1 では文章案を作りません（企画のみ）");
     const ws = await this.requireWorkspace();
@@ -457,7 +457,7 @@ export class OrbitService {
     if (!gen || !ws.aiTextEnabled) fail("not_configured", "文章生成（APIモード）が未設定です。手入力・CSV取込を使ってください");
     const maxYen = gen!.maxEstimateYen();
     const job = await this.repo.insert("jobs", this.owner, { accountId: acc.id, kind: "generate", dedupeKey: "gen:" + input.requestId, runAt: this.now(), status: "running", payload: { theme: input.theme }, result: null });
-    const reserve = await this.repo.reserveBudget({ ownerId: this.owner, accountId: acc.id, jobId: job.id, maxYen: maxYen ?? -1, month: jstMonth(this.c.clock.now()), globalCapYen: ws.monthlyCapYen, accountCapYen: acc.monthlyCapYen > 0 ? acc.monthlyCapYen : null });
+    const reserve = await this.repo.reserveBudget({ ownerId: this.owner, accountId: acc.id, jobId: job.id, maxYen: maxYen ?? -1, month: jstMonth(this.c.clock.now()), globalCapYen: ws.monthlyCapYen, accountCapYen: minPositive(acc.monthlyCapYen, opts.extraCapYen) });
     if (!reserve.ok) {
       const msg = reserve.reason === "unknown_price" ? "単価が不明なため保留しました" : reserve.reason === "cap_zero" ? "有料AI予算が0円のため実行しません" : "月の予算上限を超えるため実行しません";
       await this.repo.update("jobs", this.owner, job.id, { status: "held", result: { reason: reserve.reason } });
@@ -845,12 +845,106 @@ export class OrbitService {
     return n;
   }
 
+  // ---------- Lv.3 自動運用 ----------
+  /**
+   * Lv.3 を個別に有効化した媒体について、次の時間枠（約3時間以内・15分より先）に向けて
+   * AI が案を1件作り、要確認がなければ自動承認して予約する。
+   * - 全体停止・個別停止・予約送信OFF・未連携・AIオフのときは何もしない（費用も使わない）
+   * - 1つの枠につき生成は1回まで（失敗・要確認でも同じ枠では作り直さない）
+   * - 1回の定期実行で生成するのは全媒体で1件まで
+   * - 予算は「全体予算」「媒体の月予算」「Lv.3 の許可予算」のうち最も厳しいものに従う
+   * - 要確認（禁止語・類似・事実確認など）の案は自動承認せず、人の確認待ちに置く
+   */
+  async autopilot(): Promise<{ generated: number; scheduled: number; review: number; notes: string[] }> {
+    const out = { generated: 0, scheduled: 0, review: 0, notes: [] as string[] };
+    const ws = await this.workspace();
+    if (!ws || ws.globalStop || !ws.aiTextEnabled || !this.c.adapters.text) return out;
+    const now = this.c.clock.now();
+    for (const acc of await this.accounts()) {
+      if (out.generated >= 1) break;
+      const g = acc.lv3Grant;
+      if (!g || !can(acc, "auto_schedule") || acc.paused || !acc.autoSend || acc.connectionState !== "connected") continue;
+      if (g.budgetYen <= 0) {
+        out.notes.push(`${acc.name}：Lv.3 の予算が0円のため自動生成しません`);
+        continue;
+      }
+      const posts = await this.repo.list("posts", this.owner, { accountId: acc.id });
+      const taken = posts
+        .filter((p) => ["scheduled", "publishing", "published", "unknown"].includes(p.state))
+        .map((p) => p.scheduledAt ?? p.publishedAt)
+        .filter((x): x is string => !!x);
+      const cap = Math.min(g.dailyCap, acc.dailyCap);
+      const gap = Math.max(acc.minIntervalMin, 1) * MIN;
+      const slot = autoSlotCandidates({ now, slots: acc.slots, weekdays: acc.weekdays, hours: g.hours }).find((iso) => {
+        const day = jstDate(iso);
+        if (taken.filter((t) => jstDate(t) === day).length >= cap) return false;
+        return !taken.some((t) => Math.abs(Date.parse(t) - Date.parse(iso)) < gap);
+      });
+      if (!slot) continue;
+      const key = `auto-${acc.id}-${slot}`;
+      if ((await this.repo.list("jobs", this.owner, { dedupeKey: "gen:" + key }))[0]) continue;
+      const persona = await this.persona(acc.id);
+      const since = new Date(now.getTime() - 30 * DAY).toISOString();
+      const theme = pickAutoTheme(g.themes, persona.rules.themeRatios, posts.filter((p) => p.state !== "cancelled" && p.createdAt >= since).map((p) => p.theme));
+      let job: Job;
+      try {
+        job = await this.generateDrafts({ accountId: acc.id, theme, sourceIds: [], memo: "", requestId: key }, { extraCapYen: g.budgetYen });
+      } catch (e) {
+        out.generated++;
+        out.notes.push(`${acc.name}：${(e as Error).message}`);
+        await this.audit("autopilot.skip", acc.id, null, { slot, reason: (e as Error).message.slice(0, 200) });
+        continue;
+      }
+      out.generated++;
+      type C = DraftCandidate & { checkFlags: Flag[]; duplicate: boolean };
+      const cands = ((job.result as { candidates?: C[] } | null)?.candidates ?? []).filter((c) => !c.duplicate);
+      const clean = cands.find((c) => c.checkFlags.length === 0 && c.flags.length === 0);
+      const chosen = clean ?? cands[0];
+      if (!chosen) {
+        out.notes.push(`${acc.name}：使える案がありませんでした`);
+        await this.audit("autopilot.skip", acc.id, null, { slot, reason: "no_candidate" });
+        continue;
+      }
+      try {
+        const created = await this.createPost({ accountId: acc.id, text: chosen.text, mediaId: null, alt: null, sourceIds: chosen.sourceIds, theme, requestId: "post-" + key });
+        const post = created.post;
+        if (!clean || post.state !== "draft") {
+          out.review++;
+          await this.repo.update("posts", this.owner, post.id, { reason: "自動運用：要確認の項目があるため、人の確認待ちです" });
+          await this.audit("autopilot.review", post.id, post.currentVersion, { slot, flags: [...(created.check?.flags ?? []), ...chosen.flags] });
+          continue;
+        }
+        const approved = await this.approve(post.id, post.currentVersion, "auto");
+        await this.schedule(approved.id, approved.currentVersion, slot);
+        out.scheduled++;
+        await this.audit("autopilot.schedule", post.id, post.currentVersion, { slot, theme });
+      } catch (e) {
+        out.notes.push(`${acc.name}：${(e as Error).message}`);
+        await this.audit("autopilot.skip", acc.id, null, { slot, reason: (e as Error).message.slice(0, 200) });
+      }
+    }
+    return out;
+  }
+
   // ---------- 定期処理（毎分） ----------
   async tick(workerId = "w-" + uuid().slice(0, 8)) {
     const out = await this.worker.runOwner(this.owner, workerId);
     const synced = await this.worker.syncMetrics(this.owner);
-    return { ...out, synced };
+    // 自動運用の失敗で配信・同期の結果を失わない
+    let auto: Awaited<ReturnType<OrbitService["autopilot"]>> | { error: string };
+    try {
+      auto = await this.autopilot();
+    } catch (e) {
+      auto = { error: (e as Error).message.slice(0, 200) };
+    }
+    return { ...out, synced, auto };
   }
+}
+
+/** 正の値だけを比べて最小を返す（0・未設定は「上限なし」扱い） */
+function minPositive(...xs: (number | undefined | null)[]): number | null {
+  const v = xs.filter((x): x is number => typeof x === "number" && x > 0);
+  return v.length ? Math.min(...v) : null;
 }
 
 export function randomToken(bytes = 32): string {
