@@ -2,7 +2,7 @@
 /** アカウント：読者・文体・語尾・禁止語・画風・素材・CTA・テーマ比率・曜日と時間・上限・レベル。試し書き後に版を保存。 */
 import { useEffect, useState } from "react";
 import { useOrbit, useLoad } from "../state";
-import { Img, Field, Modal, Notice, RunState, Empty } from "../kit";
+import { Img, Field, Modal, Notice, RunState, Empty, NumberInput } from "../kit";
 import type { Account, Level, PersonaRules } from "@/domain/types";
 import { ASSET_IDS, type AssetId } from "@/domain/assets";
 import { validateRatios } from "@/domain/persona";
@@ -209,7 +209,7 @@ function AccountEditor({ acc }: { acc: Account }) {
             {rules.themeRatios.map((t, i) => (
               <tr key={i}>
                 <td><input aria-label={`テーマ${i + 1}`} value={t.theme} onChange={(e) => set("themeRatios", rules.themeRatios.map((x, j) => (j === i ? { ...x, theme: e.target.value } : x)))} /></td>
-                <td><input aria-label={`テーマ${i + 1}の比率`} type="number" min={0} max={100} value={t.pct} onChange={(e) => set("themeRatios", rules.themeRatios.map((x, j) => (j === i ? { ...x, pct: Number(e.target.value) } : x)))} style={{ maxWidth: 110 }} /></td>
+                <td><NumberInput aria-label={`テーマ${i + 1}の比率`} min={0} max={100} value={t.pct} onChange={(n) => set("themeRatios", rules.themeRatios.map((x, j) => (j === i ? { ...x, pct: n } : x)))} style={{ maxWidth: 110 }} /></td>
                 <td><button className="danger" disabled={rules.themeRatios.length < 2} onClick={() => set("themeRatios", rules.themeRatios.filter((_, j) => j !== i))}>削除</button></td>
               </tr>
             ))}
@@ -258,9 +258,9 @@ function AccountEditor({ acc }: { acc: Account }) {
           </fieldset>
           <div className="cols">
             <Field label="時間枠（JST、カンマ区切り）"><input value={ops.slots} onChange={(e) => setOps({ ...ops, slots: e.target.value })} /></Field>
-            <Field label="1日の上限（件）"><input type="number" min={1} max={20} value={ops.dailyCap} onChange={(e) => setOps({ ...ops, dailyCap: Number(e.target.value) })} /></Field>
-            <Field label="投稿間隔（分）"><input type="number" min={0} value={ops.minIntervalMin} onChange={(e) => setOps({ ...ops, minIntervalMin: Number(e.target.value) })} /></Field>
-            <Field label="この媒体の月予算（円、0は全体予算のみ）"><input type="number" min={0} value={ops.monthlyCapYen} onChange={(e) => setOps({ ...ops, monthlyCapYen: Number(e.target.value) })} /></Field>
+            <Field label="1日の上限（件）"><NumberInput min={1} max={20} value={ops.dailyCap} onChange={(n) => setOps({ ...ops, dailyCap: n })} /></Field>
+            <Field label="投稿間隔（分）"><NumberInput min={0} value={ops.minIntervalMin} onChange={(n) => setOps({ ...ops, minIntervalMin: n })} /></Field>
+            <Field label="この媒体の月予算（円、0は全体予算のみ）"><NumberInput min={0} value={ops.monthlyCapYen} onChange={(n) => setOps({ ...ops, monthlyCapYen: n })} /></Field>
             <Field label="note RSS（任意、note.comのみ）"><input value={ops.noteRssUrl} onChange={(e) => setOps({ ...ops, noteRssUrl: e.target.value })} placeholder="https://note.com/…/rss" /></Field>
           </div>
           <button className="primary" onClick={() => update({ slots: list(ops.slots), dailyCap: ops.dailyCap, minIntervalMin: ops.minIntervalMin, weekdays: ops.weekdays, monthlyCapYen: ops.monthlyCapYen, noteRssUrl: ops.noteRssUrl || null }, "運用ルールを保存しました")}>運用ルールを保存</button>
@@ -339,8 +339,8 @@ function GrantDialog({ acc, level, themes, onClose }: { acc: Account; level: Lev
         ))}
       </fieldset>
       <div className="cols">
-        <Field label="日次件数"><input type="number" min={1} max={20} value={g.dailyCap} onChange={(e) => setG({ ...g, dailyCap: Number(e.target.value) })} /></Field>
-        <Field label="予算（円／月）"><input type="number" min={0} value={g.budgetYen} onChange={(e) => setG({ ...g, budgetYen: Number(e.target.value) })} /></Field>
+        <Field label="日次件数"><NumberInput min={1} max={20} value={g.dailyCap} onChange={(n) => setG({ ...g, dailyCap: n })} /></Field>
+        <Field label="予算（円／月）"><NumberInput min={0} value={g.budgetYen} onChange={(n) => setG({ ...g, budgetYen: n })} /></Field>
         <Field label="許可時間（開始）"><input type="time" value={g.from} onChange={(e) => setG({ ...g, from: e.target.value })} /></Field>
         <Field label="許可時間（終了）"><input type="time" value={g.to} onChange={(e) => setG({ ...g, to: e.target.value })} /></Field>
       </div>

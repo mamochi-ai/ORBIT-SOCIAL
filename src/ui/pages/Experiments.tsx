@@ -2,7 +2,7 @@
 /** 実験：仮説、変更する1要素、主指標、期間、件数 → A/B割当、集計、保留理由、方針への適用と元に戻す */
 import { useState } from "react";
 import { useOrbit, useLoad } from "../state";
-import { Img, Field, Notice, Empty } from "../kit";
+import { Img, Field, Notice, Empty, NumberInput } from "../kit";
 import type { Experiment } from "@/domain/types";
 import type { AssetId } from "@/domain/assets";
 import { jstDate } from "@/domain/time";
@@ -39,8 +39,8 @@ export function Experiments() {
               <Field label="主指標"><select className="input" disabled><option>公開24時間後の反応率</option></select></Field>
               <Field label="群A"><input value={form.armA} onChange={(e) => setForm({ ...form, armA: e.target.value })} /></Field>
               <Field label="群B"><input value={form.armB} onChange={(e) => setForm({ ...form, armB: e.target.value })} /></Field>
-              <Field label="期間（日、14以上）"><input type="number" min={14} value={form.days} onChange={(e) => setForm({ ...form, days: Number(e.target.value) })} /></Field>
-              <Field label="各群の件数（10以上）"><input type="number" min={10} value={form.minN} onChange={(e) => setForm({ ...form, minN: Number(e.target.value) })} /></Field>
+              <Field label="期間（日、14以上）"><NumberInput min={14} value={form.days} onChange={(n) => setForm({ ...form, days: n })} /></Field>
+              <Field label="各群の件数（10以上）"><NumberInput min={10} value={form.minN} onChange={(n) => setForm({ ...form, minN: n })} /></Field>
             </div>
             <button className="primary" disabled={!form.hypothesis} onClick={() => run(() => client.api.createExperiment({ accountId: acc.id, hypothesis: form.hypothesis, variable: form.variable, arms: [form.armA, form.armB], days: form.days, minN: form.minN }), "実験を開始しました")}>
               実験を開始
