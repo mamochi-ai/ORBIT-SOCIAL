@@ -472,7 +472,7 @@ export class OrbitService {
     } catch (e) {
       await this.settle(reserve.reservationId, 0, job.id, acc.id);
       await this.repo.update("jobs", this.owner, job.id, { status: "failed", result: { reason: (e as Error).message } });
-      throw new OrbitError("internal", "生成に失敗しました", true);
+      throw new OrbitError("internal", `生成に失敗しました（${(e as Error).message.slice(0, 200)}）`, true);
     }
     await this.settle(reserve.reservationId, costYen, job.id, acc.id);
     const parsed = parseCandidates(raw, sources.map((s) => s.id));

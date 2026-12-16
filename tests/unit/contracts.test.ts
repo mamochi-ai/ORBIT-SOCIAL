@@ -104,6 +104,15 @@ describe("OpenAI アダプター", () => {
     expect((await g.generate({ system: "s", user: "u" })).raw).toBe('{"candidates":[]}');
     expect(calls[0]!.url.pathname).toBe("/v1/responses");
     expect(new OpenAiText({ key: "k", model: "m", priceYen: null }, f).maxEstimateYen()).toBeNull();
+    // json_object 形式では入力側に JSON の語が必要
+    expect(JSON.parse(String(calls[0]!.init.body)).input).toMatch(/JSON/);
+  });
+  it("エラー時は理由を短く添え、キーらしき文字列は伏せる", async () => {
+    const { f } = mockFetch(() => json({ error: { code: "invalid_api_key", message: "Incorrect API key provided: sk-proj-abc***xyz" } }, 400));
+    const err = await new OpenAiText({ key: "k", model: "m", priceYen: 3 }, f).generate({ system: "s", user: "u" }).catch((e: Error) => e);
+    expect(String((err as Error).message)).toContain("HTTP 400");
+    expect(String((err as Error).message)).toContain("invalid_api_key");
+    expect(String((err as Error).message)).not.toContain("abc");
   });
 });
 
