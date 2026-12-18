@@ -7,7 +7,7 @@ import { fromJst } from "@/domain/time";
 import { demoEnv } from "./helpers";
 
 /** 生成のたびに違う本文を返す有料（単価 yen）の模擬AI。bad=true なら禁止語を含む案だけを返す */
-function gen(yen: number, opts: { bad?: boolean; fail?: boolean } = {}) {
+function gen(yen: number, opts: { bad?: boolean; fail?: boolean; aiFlag?: boolean } = {}) {
   let n = 0;
   const g: TextGenerator & { calls: () => number } = {
     label: "テスト",
@@ -17,7 +17,7 @@ function gen(yen: number, opts: { bad?: boolean; fail?: boolean } = {}) {
       n++;
       if (opts.fail) throw new Error("AI API エラー（HTTP 500）");
       const text = (i: number) => (opts.bad ? `上司の実名を出す話 ${n}-${i}` : `自動運用のテスト本文です。番号 ${n}-${i} の独り言。`);
-      return { raw: JSON.stringify({ candidates: [1, 2, 3].map((i) => ({ text: text(i), angle: "t", sourceIds: [], imageBrief: "", alt: "", flags: [] })) }), costYen: yen };
+      return { raw: JSON.stringify({ candidates: [1, 2, 3].map((i) => ({ text: text(i), angle: "t", sourceIds: [], imageBrief: "", alt: "", flags: opts.aiFlag ? ["資料未提示のため、豆知識は掲載していません"] : [] })) }), costYen: yen };
     },
   };
   return g;
@@ -26,7 +26,7 @@ function gen(yen: number, opts: { bad?: boolean; fail?: boolean } = {}) {
 /** 2027-01-12（火）06:00 JST。07:30 の枠が90分後に来る */
 const AT = fromJst("2027-01-12", "06:00");
 
-async function setup(o: { yen?: number; bad?: boolean; fail?: boolean; level?: 2 | 3; budget?: number; stop?: boolean } = {}) {
+async function setup(o: { yen?: number; bad?: boolean; fail?: boolean; aiFlag?: boolean; allowAiFlags?: boolean; level?: 2 | 3; budget?: number; stop?: boolean } = {}) {
   const env = demoEnv(AT);
   const g = gen(o.yen ?? 3, o);
   const ws = (await env.svc.workspace())!;
@@ -38,7 +38,7 @@ async function setup(o: { yen?: number; bad?: boolean; fail?: boolean; level?: 2
   const level = o.level ?? 3;
   await svc.updateAccount(acc.id, {
     level, autoSend: true, paused: false,
-    lv3Grant: level >= 3 ? { themes: ["通勤", "会議"], dailyCap: 1, budgetYen: o.budget ?? 500, hours: { from: "07:00", to: "22:00" }, grantedAt: AT } : null,
+    lv3Grant: level >= 3 ? { themes: ["通勤", "会議"], dailyCap: 1, budgetYen: o.budget ?? 500, hours: { from: "07:00", to: "22:00" }, grantedAt: AT, allowAiFlags: o.allowAiFlags } : null,
   }, acc.version);
   acc = await svc.account(acc.id);
   if (o.stop) await svc.stop("all", "テスト");
@@ -110,6 +110,16 @@ describe("Lv.3 自動運用：定期実行", () => {
     expect(ps[0]!.state).toBe("review");
     expect(ps[0]!.scheduledAt).toBeNull();
   });
+  it("AI の注記だけの案は、既定では確認待ち。許可設定で緩めると自動予約する", async () => {
+    const strict = await setup({ aiFlag: true });
+    expect((await strict.svc.tick()).auto).toMatchObject({ scheduled: 0, review: 1 });
+    const relaxed = await setup({ aiFlag: true, allowAiFlags: true });
+    expect((await relaxed.svc.tick()).auto).toMatchObject({ scheduled: 1, review: 0 });
+  });
+  it("緩めても、禁止語など ORBIT の検査に引っかかる案は自動承認しない", async () => {
+    const { svc } = await setup({ bad: true, aiFlag: true, allowAiFlags: true });
+    expect((await svc.tick()).auto).toMatchObject({ scheduled: 0, review: 1 });
+  });
   it("生成に失敗しても同じ枠では作り直さない（費用を重ねない）", async () => {
     const { svc, g, autoPosts } = await setup({ fail: true });
     await svc.tick();
@@ -123,5 +133,16 @@ describe("Lv.3 自動運用：定期実行", () => {
     expect(g.calls()).toBe(0);
     expect(await cost()).toBe(0);
     expect((r.auto as { notes: string[] }).notes.join()).toContain("予算");
+  });
+});
+
+describe("生成の指示：AI の注記と補足を分ける", () => {
+  it("flags は確認が必要な主張だけ、補足は notes に書くよう指示し、notes が無い応答も受け付ける", async () => {
+    const { buildPrompt, parseCandidates } = await import("@/domain/generation");
+    const p = buildPrompt({ accountName: "m", rules: { schemaVersion: 1, audience: "", tone: "", endings: "", bannedWords: [], avoid: "", imageStyle: "", assetIds: [], cta: "", pillars: [], themeRatios: [], allowedUrls: [], imagePolicy: "never", needsSource: false }, theme: "t", sources: [], memo: "", recentTexts: [] });
+    expect(p.system).toContain("notes");
+    const raw = JSON.stringify({ candidates: [1, 2, 3].map((i) => ({ text: `本文${i}`, angle: "a", sourceIds: [], imageBrief: "", alt: "", flags: [] })) });
+    const r = parseCandidates(raw, []);
+    expect(r.ok).toBe(true);
   });
 });

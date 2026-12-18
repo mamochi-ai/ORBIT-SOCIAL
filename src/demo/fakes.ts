@@ -156,6 +156,7 @@ export class DemoTextGenerator implements TextGenerator {
       imageBrief: `${theme}の一場面`,
       alt: `${u.media}の${theme}を表す画像`,
       flags: src && i === 2 ? ["出典の範囲を確認"] : [],
+      notes: [],
     }));
     return { raw: JSON.stringify({ candidates }), costYen: 0 };
   }

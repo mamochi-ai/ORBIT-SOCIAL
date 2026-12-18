@@ -64,6 +64,8 @@ export interface Lv3Grant {
   budgetYen: number;
   hours: { from: string; to: string };
   grantedAt: string;
+  /** AI の注記（flags）があっても自動承認する。禁止語・類似・未許可URL・出典必須など ORBIT の検査は常に有効 */
+  allowAiFlags?: boolean;
 }
 
 export interface Account extends Base {

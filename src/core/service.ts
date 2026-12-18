@@ -928,7 +928,8 @@ export class OrbitService {
       out.generated++;
       type C = DraftCandidate & { checkFlags: Flag[]; duplicate: boolean };
       const cands = ((job.result as { candidates?: C[] } | null)?.candidates ?? []).filter((c) => !c.duplicate);
-      const clean = cands.find((c) => c.checkFlags.length === 0 && c.flags.length === 0);
+      // ORBIT の検査（禁止語・類似・未許可URL・出典必須など）は常に必須。AI の注記は許可設定で緩められる
+      const clean = cands.find((c) => c.checkFlags.length === 0 && (g.allowAiFlags || c.flags.length === 0));
       const chosen = clean ?? cands[0];
       if (!chosen) {
         out.notes.push(`${acc.name}：使える案がありませんでした`);

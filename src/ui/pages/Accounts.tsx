@@ -275,7 +275,7 @@ function AccountEditor({ acc }: { acc: Account }) {
               </label>
             ))}
           </div>
-          {acc.lv3Grant && <small>許可範囲：テーマ {acc.lv3Grant.themes.join("・")}／日次{acc.lv3Grant.dailyCap}件／予算{acc.lv3Grant.budgetYen}円／{acc.lv3Grant.hours.from}〜{acc.lv3Grant.hours.to}</small>}
+          {acc.lv3Grant && <small>許可範囲：テーマ {acc.lv3Grant.themes.join("・")}／日次{acc.lv3Grant.dailyCap}件／予算{acc.lv3Grant.budgetYen}円／{acc.lv3Grant.hours.from}〜{acc.lv3Grant.hours.to}{acc.lv3Grant.allowAiFlags ? "／AIの注記があっても自動承認" : ""}</small>}
           {acc.level >= 3 && acc.lv3Grant && (() => {
             const missing = [
               workspace.globalStop && "全体停止を解除",
@@ -342,7 +342,7 @@ function AccountEditor({ acc }: { acc: Account }) {
 
 function GrantDialog({ acc, level, themes, onClose }: { acc: Account; level: Level | null; themes: string[]; onClose: () => void }) {
   const { client, run, workspace } = useOrbit();
-  const [g, setG] = useState({ themes, dailyCap: acc.dailyCap, budgetYen: 0, from: "07:00", to: "22:00" });
+  const [g, setG] = useState({ themes, dailyCap: acc.dailyCap, budgetYen: 0, from: "07:00", to: "22:00", allowAiFlags: acc.lv3Grant?.allowAiFlags ?? false });
   return (
     <Modal open={level !== null} onClose={onClose} title={`Lv.${level} を個別に有効化`}>
       <Notice icon="approval">AIが{level === 4 ? "生成・予約・公開に加え、許可枠内の配分を調整" : "設定済みの方針内で生成・予約・公開"}します。人格・費用上限・リンク先・禁止語・レベルは自動変更されません。</Notice>
@@ -364,8 +364,12 @@ function GrantDialog({ acc, level, themes, onClose }: { acc: Account; level: Lev
         <Field label="許可時間（開始）"><input type="time" value={g.from} onChange={(e) => setG({ ...g, from: e.target.value })} /></Field>
         <Field label="許可時間（終了）"><input type="time" value={g.to} onChange={(e) => setG({ ...g, to: e.target.value })} /></Field>
       </div>
+      <label className="check mt">
+        <input type="checkbox" checked={g.allowAiFlags} onChange={(e) => setG({ ...g, allowAiFlags: e.target.checked })} data-testid="allow-ai-flags" />
+        <span>AI の注記があっても自動承認する<br /><small>禁止語・過去投稿との類似・未許可URL・出典必須などの ORBIT の検査は、この設定に関係なく常に有効です。事実を扱う媒体ではオフをおすすめします。</small></span>
+      </label>
       <button className="primary" disabled={!g.themes.length} onClick={async () => {
-        await run(() => client.api.updateAccount(acc.id, { level: level!, lv3Grant: { themes: g.themes, dailyCap: g.dailyCap, budgetYen: g.budgetYen, hours: { from: g.from, to: g.to }, grantedAt: client.now().toISOString() } }, acc.version), `Lv.${level}を有効化しました`);
+        await run(() => client.api.updateAccount(acc.id, { level: level!, lv3Grant: { themes: g.themes, dailyCap: g.dailyCap, budgetYen: g.budgetYen, hours: { from: g.from, to: g.to }, grantedAt: client.now().toISOString(), allowAiFlags: g.allowAiFlags } }, acc.version), `Lv.${level}を有効化しました`);
         onClose();
       }}>この範囲で有効化</button>
     </Modal>
