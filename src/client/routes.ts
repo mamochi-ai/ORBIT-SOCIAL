@@ -30,7 +30,7 @@ export const RulesSchema = z.object({
   pillars: z.array(z.string().max(40)).max(20), themeRatios: z.array(themeRatio).min(1).max(20), allowedUrls: z.array(z.string().url().max(300)).max(50),
   imagePolicy: z.enum(["always", "sometimes", "never"]), needsSource: z.boolean(),
 });
-const grant = z.object({ themes: z.array(z.string()), dailyCap: z.number().int().min(1).max(20), budgetYen: z.number().int().min(0), hours: z.object({ from: z.string(), to: z.string() }), grantedAt: z.string() }).nullable();
+const grant = z.object({ themes: z.array(z.string()), dailyCap: z.number().int().min(1).max(20), budgetYen: z.number().int().min(0), hours: z.object({ from: z.string(), to: z.string() }), grantedAt: z.string(), allowAiFlags: z.boolean().optional() }).nullable();
 const accountPatch = z.object({
   name: z.string().min(1).max(40).optional(), paused: z.boolean().optional(), level: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
   autoSend: z.boolean().optional(), dailyCap: z.number().int().optional(), minIntervalMin: z.number().int().min(0).max(1440).optional(),

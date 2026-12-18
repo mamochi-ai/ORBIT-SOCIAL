@@ -16,7 +16,7 @@ const TEAM: [AssetId, string, string][] = [
   ["manager", "運用管理", "検査"], ["analyst", "分析担当", "改善提案"], ["accountant", "経理", "費用"],
 ];
 interface Cand {
-  text: string; angle: string; sourceIds: string[]; imageBrief: string; alt: string; flags: string[]; checkFlags: Flag[]; duplicate: boolean; similarTo: { postId: string; score: number }[];
+  text: string; angle: string; sourceIds: string[]; imageBrief: string; alt: string; flags: string[]; notes?: string[]; checkFlags: Flag[]; duplicate: boolean; similarTo: { postId: string; score: number }[];
 }
 interface Draft {
   postId: string | null; version: number; text: string; mediaId: string | null; alt: string; sourceIds: string[]; theme: string | null;
@@ -292,6 +292,7 @@ function StudioFor({ acc }: { acc: Account }) {
                       {c.duplicate && <span className="chip bad">重複のため使用不可</span>}
                       {c.checkFlags.map((f) => <span key={f} className="chip flag">{FLAG_LABEL[f]}</span>)}
                       {c.flags.map((f) => <span key={f} className="chip flag">{f}</span>)}
+                      {(c.notes ?? []).map((n) => <span key={n} className="chip">補足：{n}</span>)}
                       {c.sourceIds.length > 0 && <span className="chip">出典 {c.sourceIds.length}件</span>}
                     </div>
                     <button className="ghost" disabled={c.duplicate} onClick={() => pick(i)} aria-pressed={picked === i}>この案を使う</button>
