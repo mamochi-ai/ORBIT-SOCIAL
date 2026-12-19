@@ -6,6 +6,7 @@ import { LineChart } from "../chart";
 import { dash, pctText, type Metric } from "@/domain/analytics";
 import { addDays, jstDate, jstMD, jstTime } from "@/domain/time";
 import type { AssetId } from "@/domain/assets";
+import { TodayPanel } from "./Today";
 
 const fmt = (n: number | null) => dash(n);
 
@@ -137,6 +138,7 @@ export function Overview() {
           </>
         )}
       </article>
+      <TodayPanel />
       <Modal open={draftOpen} onClose={() => setDraftOpen(false)} title="次の投稿案">
         <p>{recAcc?.name}：{String(rec?.afterJson?.draft ?? rec?.reason ?? "")}</p>
         <div className="actions">

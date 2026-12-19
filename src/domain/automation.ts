@@ -1,4 +1,4 @@
-import type { Account, Level } from "./types";
+import type { Account, Level, Workspace } from "./types";
 import { addDays, fromJst, jstDate, jstParts } from "./time";
 
 export const LEVELS: Record<Level, { ai: string; human: string }> = {
@@ -80,4 +80,20 @@ export function pickAutoTheme(allowed: string[], ratios: { theme: string; pct: n
     }
   }
   return best;
+}
+
+/** Lv.3 の自動運用が動かない理由（画面表示用）。空なら動ける状態 */
+export function autoBlockers(
+  ws: Pick<Workspace, "globalStop" | "aiTextEnabled">,
+  acc: Pick<Account, "level" | "lv3Grant" | "paused" | "autoSend" | "connectionState">,
+): string[] {
+  if (acc.level < 3 || !acc.lv3Grant) return ["Lv.3 にして許可範囲を決める"];
+  return [
+    ws.globalStop && "全体停止を解除",
+    acc.paused && "このアカウントを再開",
+    !acc.autoSend && "予約送信スイッチをON",
+    !ws.aiTextEnabled && "設定で文章生成（APIモード）をON",
+    acc.connectionState !== "connected" && "Threads と連携",
+    acc.lv3Grant.budgetYen <= 0 && "Lv.3 の予算を1円以上に",
+  ].filter((x): x is string => !!x);
 }

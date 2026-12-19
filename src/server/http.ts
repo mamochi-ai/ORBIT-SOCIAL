@@ -26,7 +26,7 @@ export function buildAdapters(): Adapters {
     provider: threads,
     oauth: appId && secret ? threads : null,
     secrets: new DbSecretStore(sb, parseKey(env.encryptionKey())),
-    text: key && tm ? new OpenAiText({ key, model: tm, priceYen: env.priceTextYen() }) : null,
+    text: key && tm ? new OpenAiText({ key, model: tm, priceYen: env.priceTextYen(), usdIn: env.textUsdIn(), usdOut: env.textUsdOut(), usdJpy: env.usdJpy() }) : null,
     image: key && im ? new OpenAiImage({ key, model: im, priceYen: env.priceImageYen() }) : null,
     media: new SupabaseMediaStore(sb),
     feed: new SafeFeedFetcher(env.rssHosts()),

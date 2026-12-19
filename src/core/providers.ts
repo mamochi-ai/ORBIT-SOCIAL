@@ -1,4 +1,5 @@
 /** 外部サービスのアダプター契約。本番実装は src/server/adapters、デモ実装は src/demo/fakes。 */
+import type { Usage } from "@/domain/pricing";
 
 export type ProviderErrorKind =
   | "auth" // 認可切れ・失効
@@ -71,7 +72,8 @@ export interface TextGenerator {
   readonly label: string;
   /** 1回の最大見積（円）。単価不明なら null → 保留 */
   maxEstimateYen(): number | null;
-  generate(prompt: { system: string; user: string }): Promise<{ raw: string; costYen: number }>;
+  /** usage があれば実費（トークン数×単価）、無ければ costYen は設定単価による推計 */
+  generate(prompt: { system: string; user: string }): Promise<{ raw: string; costYen: number; usage?: Usage }>;
 }
 export interface ImageGenerator {
   readonly label: string;
