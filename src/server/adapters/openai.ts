@@ -4,6 +4,7 @@
  */
 import type { ImageGenerator, TextGenerator } from "@/core/providers";
 import { ProviderError } from "@/core/providers";
+import { DEFAULT_USD_JPY, priceFor, readUsage, usageCost, type UsdPrice } from "@/domain/pricing";
 
 type Fetch = typeof fetch;
 const BASE = "https://api.openai.com/v1";
@@ -39,8 +40,13 @@ export function errorDetail(json: Record<string, unknown>): string {
 
 export class OpenAiText implements TextGenerator {
   readonly label: string;
-  constructor(private cfg: { key: string; model: string; priceYen: number | null }, private f: Fetch = (...a) => fetch(...a)) {
+  private price: UsdPrice | null;
+  constructor(
+    private cfg: { key: string; model: string; priceYen: number | null; usdIn?: number | null; usdOut?: number | null; usdJpy?: number | null },
+    private f: Fetch = (...a) => fetch(...a),
+  ) {
     this.label = `OpenAI ${cfg.model}`;
+    this.price = priceFor(cfg.model, { inPerMTok: cfg.usdIn ?? null, outPerMTok: cfg.usdOut ?? null });
   }
   maxEstimateYen() {
     return this.cfg.priceYen;
@@ -55,7 +61,12 @@ export class OpenAiText implements TextGenerator {
     }, 60_000);
     const out = (j.output as { type: string; content?: { type: string; text?: string }[] }[] | undefined) ?? [];
     const raw = out.flatMap((o) => o.content ?? []).filter((c) => c.type === "output_text").map((c) => c.text ?? "").join("");
-    // 実費は請求側で確定するため、ここでは上限見積（設定単価）で記録し、推計として扱う
+    // 応答のトークン数 × 単価で実費を出す。読めない・単価不明なら設定単価（推計）で記録する
+    const u = readUsage(j);
+    if (u && this.price) {
+      const c = usageCost(u.inputTokens, u.outputTokens, this.price, this.cfg.usdJpy || DEFAULT_USD_JPY);
+      return { raw, costYen: c.yen, usage: { inputTokens: c.inputTokens, outputTokens: c.outputTokens, usd: c.usd, rate: c.rate } };
+    }
     return { raw, costYen: this.cfg.priceYen ?? 0 };
   }
 }

@@ -21,6 +21,9 @@ export const env = {
   openaiImageModel: () => get("OPENAI_IMAGE_MODEL"),
   priceTextYen: () => num(get("ORBIT_PRICE_TEXT_YEN")),
   priceImageYen: () => num(get("ORBIT_PRICE_IMAGE_YEN")),
+  textUsdIn: () => num(get("ORBIT_TEXT_USD_PER_MTOK_IN")),
+  textUsdOut: () => num(get("ORBIT_TEXT_USD_PER_MTOK_OUT")),
+  usdJpy: () => num(get("ORBIT_USD_JPY")),
   rssHosts: () => (get("ORBIT_RSS_ALLOWED_HOSTS") ?? "note.com").split(",").map((s) => s.trim()).filter(Boolean),
 };
 function num(v: string | null): number | null {

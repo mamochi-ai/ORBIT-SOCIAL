@@ -160,6 +160,7 @@ export const ROUTES: Record<ApiMethod, Route> = {
     verb: "POST", pattern: "/ledger", encode: (i: object) => ({ path: "/ledger", body: i }),
     decode: (r) => [z.object({ date: z.string(), medium: z.string().min(1).max(60), kind: z.enum(["revenue", "cost"]), amount: z.string().max(20), currency: z.string().max(3), rate: z.string().max(20).nullable(), estimated: z.boolean(), memo: z.string().max(200), accountId: id.nullable() }).strict().parse(r.body)],
   },
+  todayOverview: { verb: "GET", pattern: "/today", encode: () => ({ path: "/today" }), decode: () => [] },
   budgetStatus: { verb: "GET", pattern: "/budget", encode: () => ({ path: "/budget" }), decode: () => [] },
   auditLog: { verb: "GET", pattern: "/audit", encode: (limit?: number) => ({ path: "/audit", query: { limit } }), decode: (r) => [Math.min(500, num(r.query.limit, 100))] },
 };

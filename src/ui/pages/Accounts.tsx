@@ -6,7 +6,7 @@ import { Img, Field, Modal, Notice, RunState, Empty, NumberInput, ListInput } fr
 import type { Account, Level, PersonaRules } from "@/domain/types";
 import { ASSET_IDS, type AssetId } from "@/domain/assets";
 import { validateRatios } from "@/domain/persona";
-import { LEVELS } from "@/domain/automation";
+import { LEVELS, autoBlockers } from "@/domain/automation";
 import { dowLabel } from "@/domain/time";
 import { DEMO_SPECS } from "@/demo/seed";
 import { defaultRules } from "@/core/service";
@@ -277,14 +277,7 @@ function AccountEditor({ acc }: { acc: Account }) {
           </div>
           {acc.lv3Grant && <small>許可範囲：テーマ {acc.lv3Grant.themes.join("・")}／日次{acc.lv3Grant.dailyCap}件／予算{acc.lv3Grant.budgetYen}円／{acc.lv3Grant.hours.from}〜{acc.lv3Grant.hours.to}{acc.lv3Grant.allowAiFlags ? "／AIの注記があっても自動承認" : ""}</small>}
           {acc.level >= 3 && acc.lv3Grant && (() => {
-            const missing = [
-              workspace.globalStop && "全体停止を解除",
-              acc.paused && "このアカウントを再開",
-              !acc.autoSend && "予約送信スイッチをON",
-              !workspace.aiTextEnabled && "設定で文章生成（APIモード）をON",
-              acc.connectionState !== "connected" && "Threads と連携",
-              acc.lv3Grant.budgetYen <= 0 && "Lv.3 の予算を1円以上に",
-            ].filter(Boolean) as string[];
+            const missing = autoBlockers(workspace, acc);
             return missing.length ? (
               <Notice icon="paused">自動運用は止まっています。動かすには：{missing.join("／")}</Notice>
             ) : (

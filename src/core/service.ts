@@ -9,7 +9,7 @@ import { OrbitError, fail } from "@/domain/errors";
 import { contentHash } from "@/domain/text";
 import { checkContent, type Flag } from "@/domain/checks";
 import { validateRatios, validateAutoAdjust } from "@/domain/persona";
-import { can, autoSlotCandidates, pickAutoTheme } from "@/domain/automation";
+import { can, autoSlotCandidates, pickAutoTheme, autoBlockers } from "@/domain/automation";
 import { checkConflicts } from "@/domain/schedule";
 import { summarize, postInsights, toCsv, latestSnapshots, reactionsOf, rate } from "@/domain/analytics";
 import { DAY, HOUR, MIN, jstDate, jstMonth, type Clock } from "@/domain/time";
@@ -20,6 +20,7 @@ import { summarizeLedger } from "@/domain/ledger";
 import { isDecimal, toYen } from "@/domain/decimal";
 import { parseRss, newItems, canonicalUrl, hostAllowed } from "@/domain/rss";
 import { extractPageText, allowedHostsFrom } from "@/domain/page";
+import type { Usage } from "@/domain/pricing";
 import { traceId, uuid } from "@/domain/ids";
 import type { Repo } from "./repo";
 import type { Adapters } from "./providers";
@@ -494,15 +495,15 @@ export class OrbitService {
     const persona = await this.persona(acc.id);
     const sources = (await this.sources(acc.id)).filter((s) => input.sourceIds.includes(s.id));
     const prompt = buildPrompt({ accountName: acc.name, rules: persona.rules, theme: input.theme, memo: input.memo, sources: sources.map((s) => ({ id: s.id, title: s.title, excerpt: s.excerpt, url: s.canonicalUrl })), recentTexts: (await this.recentTexts()).map((r) => r.text) });
-    let raw: string, costYen: number;
+    let raw: string, costYen: number, usage: Usage | undefined;
     try {
-      ({ raw, costYen } = await gen!.generate(prompt));
+      ({ raw, costYen, usage } = await gen!.generate(prompt));
     } catch (e) {
       await this.settle(reserve.reservationId, 0, job.id, acc.id);
       await this.repo.update("jobs", this.owner, job.id, { status: "failed", result: { reason: (e as Error).message } });
       throw new OrbitError("internal", `生成に失敗しました（${(e as Error).message.slice(0, 200)}）`, true);
     }
-    await this.settle(reserve.reservationId, costYen, job.id, acc.id);
+    await this.settle(reserve.reservationId, costYen, job.id, acc.id, usage);
     const parsed = parseCandidates(raw, sources.map((s) => s.id));
     if (!parsed.ok) {
       await this.repo.update("jobs", this.owner, job.id, { status: "held", result: { reason: parsed.reason } });
@@ -513,7 +514,7 @@ export class OrbitService {
       const chk = checkContent({ text: c.text, media: null, alt: null, sources, rules: { ...persona.rules, allowedUrls: [...persona.rules.allowedUrls, ...sources.map((s) => s.canonicalUrl)] }, recentTexts: recent, needsSource: persona.rules.needsSource });
       return { ...c, checkFlags: chk.flags, duplicate: chk.blocking, similarTo: chk.similarTo };
     });
-    const done = await this.repo.update("jobs", this.owner, job.id, { status: "done", result: { candidates, estimateYen: maxYen, costYen, warn: reserve.warn, generator: gen!.label } });
+    const done = await this.repo.update("jobs", this.owner, job.id, { status: "done", result: { candidates, estimateYen: maxYen, costYen: Math.round(costYen * 100) / 100, usage: usage ?? null, warn: reserve.warn, generator: gen!.label } });
     return done!;
   }
   /** 最近つくった案（画面を閉じても見直せるように）。費用をかけて作った結果なので、成功したものを新しい順に返す */
@@ -528,10 +529,20 @@ export class OrbitService {
   async job(id: string): Promise<Job> {
     return (await this.repo.get("jobs", this.owner, id)) ?? fail("not_found", "ジョブが見つかりません");
   }
-  private async settle(reservationId: string, costYen: number, jobId: string, accountId: string) {
-    await this.repo.update("reservations", this.owner, reservationId, { state: "settled", maxYen: costYen });
-    if (costYen > 0)
-      await this.repo.insert("ledger", this.owner, { accountId, kind: "cost", date: jstDate(this.c.clock.now()), medium: "AI API", amount: String(costYen), currency: "JPY", rate: "1", yen: String(costYen), estimated: false, externalRef: null, jobId, memo: "生成費用" });
+  /**
+   * 予約を確定し、費用を帳簿に記録する。
+   * usage あり：米ドル実費（トークン数×単価）を USD で記録し、円は設定レートでの換算。
+   * usage なし：設定単価（上限見積）なので推計として記録する。
+   * 予算の予約額は整数円のため切り上げて確定する（上限判定を甘くしない）。
+   */
+  private async settle(reservationId: string, costYen: number, jobId: string, accountId: string, usage?: Usage) {
+    await this.repo.update("reservations", this.owner, reservationId, { state: "settled", maxYen: Math.ceil(costYen - 1e-9) });
+    if (costYen <= 0) return;
+    const date = jstDate(this.c.clock.now());
+    if (usage)
+      await this.repo.insert("ledger", this.owner, { accountId, kind: "cost", date, medium: "AI API", amount: usage.usd.toFixed(4), currency: "USD", rate: String(usage.rate), yen: String(Math.round(costYen)), estimated: false, externalRef: null, jobId, memo: `生成費用（入力${usage.inputTokens}・出力${usage.outputTokens}トークン）` });
+    else
+      await this.repo.insert("ledger", this.owner, { accountId, kind: "cost", date, medium: "AI API", amount: String(costYen), currency: "JPY", rate: "1", yen: String(costYen), estimated: true, externalRef: null, jobId, memo: "生成費用（設定単価による推計）" });
   }
 
   async generateImage(input: { accountId: string; brief: string; requestId: string }) {
@@ -942,20 +953,90 @@ export class OrbitService {
         if (!clean || post.state !== "draft") {
           out.review++;
           await this.repo.update("posts", this.owner, post.id, { reason: "自動運用：要確認の項目があるため、人の確認待ちです" });
-          await this.audit("autopilot.review", post.id, post.currentVersion, { slot, flags: [...(created.check?.flags ?? []), ...chosen.flags] });
+          await this.audit("autopilot.review", post.id, post.currentVersion, { accountId: acc.id, slot, flags: [...(created.check?.flags ?? []), ...chosen.flags] });
           continue;
         }
         const approved = await this.approve(post.id, post.currentVersion, "auto");
         await this.schedule(approved.id, approved.currentVersion, slot);
         for (const sid of chosen.sourceIds) await this.repo.update("sources", this.owner, sid, { used: true });
         out.scheduled++;
-        await this.audit("autopilot.schedule", post.id, post.currentVersion, { slot, theme });
+        await this.audit("autopilot.schedule", post.id, post.currentVersion, { accountId: acc.id, slot, theme });
       } catch (e) {
         out.notes.push(`${acc.name}：${(e as Error).message}`);
         await this.audit("autopilot.skip", acc.id, null, { slot, reason: (e as Error).message.slice(0, 200) });
       }
     }
     return out;
+  }
+
+  /**
+   * 今日の様子：アカウントごとの自動運用の状態と、AI費用の実績（今日・今月）。
+   * 費用は帳簿（AI API）から集計。USD記録は 金額×レート で円換算し、旧来の円推計はそのまま足す。
+   */
+  async todayOverview() {
+    const ws = await this.requireWorkspace();
+    const now = this.c.clock.now();
+    const nowIso = now.toISOString();
+    const today = jstDate(now);
+    const month = jstMonth(now);
+    const accs = await this.accounts();
+    const posts = await this.repo.list("posts", this.owner);
+    const sources = await this.repo.list("sources", this.owner);
+    const postAcc = new Map(posts.map((p) => [p.id, p.accountId]));
+    const autoEvents = (await this.repo.list("audit_events", this.owner))
+      .filter((e) => e.action.startsWith("autopilot."))
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    const eventAcc = (e: AuditEvent) => {
+      const d = e.redactedDiff as { accountId?: unknown } | null;
+      if (d && typeof d.accountId === "string") return d.accountId;
+      return e.action === "autopilot.skip" ? e.target : postAcc.get(e.target) ?? null;
+    };
+    const costs = (await this.repo.list("ledger", this.owner))
+      .filter((e) => e.kind === "cost" && e.medium === "AI API" && e.date.startsWith(month))
+      .map((e) => {
+        const usd = e.currency === "USD" ? Number(e.amount) : null;
+        const yen = usd !== null ? usd * Number(e.rate ?? 0) : Number(e.yen ?? e.amount);
+        return { accountId: e.accountId, date: e.date, usd, yen: Number.isFinite(yen) ? yen : 0, estimated: e.estimated };
+      });
+    const total = (list: typeof costs) => ({
+      count: list.length,
+      yen: round2(list.reduce((a, c) => a + c.yen, 0)),
+      usd: list.some((c) => c.usd !== null) ? round4(list.reduce((a, c) => a + (c.usd ?? 0), 0)) : null,
+      estimatedCount: list.filter((c) => c.estimated || c.usd === null).length,
+    });
+    const todayCosts = costs.filter((c) => c.date === today);
+    const budget = await this.budgetStatus();
+    const rows = accs.map((acc) => {
+      const mine = posts.filter((p) => p.accountId === acc.id);
+      const blockers = this.c.adapters.text ? autoBlockers(ws, acc) : ["AI の APIキーを設定"];
+      const last = autoEvents.find((e) => eventAcc(e) === acc.id);
+      const d = (last?.redactedDiff ?? {}) as { slot?: unknown; reason?: unknown; theme?: unknown };
+      const next = mine
+        .filter((p) => p.state === "scheduled" && p.scheduledAt && p.scheduledAt > nowIso)
+        .map((p) => p.scheduledAt!)
+        .sort()[0] ?? null;
+      return {
+        accountId: acc.id,
+        name: acc.name,
+        level: acc.level,
+        lv3: acc.level >= 3 && !!acc.lv3Grant,
+        running: acc.level >= 3 && !!acc.lv3Grant && blockers.length === 0,
+        blockers: acc.level >= 3 ? blockers : [],
+        dailyCap: acc.lv3Grant ? Math.min(acc.lv3Grant.dailyCap, acc.dailyCap) : acc.dailyCap,
+        publishedToday: mine.filter((p) => p.state === "published" && p.publishedAt && jstDate(p.publishedAt) === today).length,
+        scheduledToday: mine.filter((p) => p.state === "scheduled" && p.scheduledAt && jstDate(p.scheduledAt) === today).length,
+        nextAt: next,
+        waiting: mine.filter((p) => (p.state === "review" || p.state === "draft") && (p.reason ?? "").startsWith("自動運用")).length,
+        review: mine.filter((p) => p.state === "review").length,
+        unusedSources: sources.filter((x) => x.accountId === acc.id && !x.used).length,
+        lastAuto: last
+          ? { action: last.action.slice("autopilot.".length) as "schedule" | "review" | "skip", at: last.occurredAt, slot: typeof d.slot === "string" ? d.slot : null, detail: typeof d.reason === "string" ? d.reason : typeof d.theme === "string" ? d.theme : null }
+          : null,
+        costTodayYen: round2(todayCosts.filter((c) => c.accountId === acc.id).reduce((a, c) => a + c.yen, 0)),
+        costMonthYen: round2(costs.filter((c) => c.accountId === acc.id).reduce((a, c) => a + c.yen, 0)),
+      };
+    });
+    return { today, month, globalStop: ws.globalStop, accounts: rows, cost: { today: total(todayCosts), month: total(costs), capYen: ws.monthlyCapYen, budgetUsedYen: budget.settledYen + budget.reservedYen } };
   }
 
   // ---------- 定期処理（毎分） ----------
@@ -1003,3 +1084,5 @@ export function redact(o: Record<string, unknown>): Record<string, unknown> {
 
 export type { Flag };
 export { latestSnapshots };
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const round4 = (n: number) => Math.round(n * 10000) / 10000;
