@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
       const svc = serviceFor(owner, "scheduler");
       const r = await svc.tick("cron-" + Date.now().toString(36));
       const refreshed = await svc.refreshTokens();
-      results.push({ published: r.published, held: r.held, unknown: r.unknown, synced: r.synced, refreshed, auto: r.auto });
+      results.push({ published: r.published, held: r.held, unknown: r.unknown, synced: r.synced, refreshed, auto: r.auto, adjust: r.adjust });
     }
     return NextResponse.json({ data: { owners: owners.length, results } });
   } catch (e) {

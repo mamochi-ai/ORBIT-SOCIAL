@@ -8,7 +8,7 @@ const ACTION = { schedule: "自動で予約", review: "確認待ちに回した"
 
 /** 今日の様子：アカウントごとの自動運用の状態と、AI費用の実績 */
 export function TodayPanel() {
-  const { client, version, go, select } = useOrbit();
+  const { client, version, go, select, run } = useOrbit();
   const { data, error } = useLoad(() => client.api.todayOverview(), [client, version]);
   if (error) return <div className="notice bad" role="alert">{error}</div>;
   if (!data) return null;
@@ -61,6 +61,24 @@ export function TodayPanel() {
               <span className="chip">AI費用 今日{yen(a.costTodayYen)}円／今月{yen(a.costMonthYen)}円</span>
             </div>
             {a.blockers.length > 0 && <small className="off">動かすには：{a.blockers.join("／")}</small>}
+            {a.adjust && (
+              <div className="mt" style={{ marginTop: 6 }} data-testid={`adjust-${a.accountId}`}>
+                <small style={{ display: "block" }}><b>Lv.4 配分の自動調整</b>：{a.adjust.status}</small>
+                {a.adjust.stats.some((x) => x.posts > 0) && (
+                  <small className="muted" style={{ display: "block" }}>
+                    閲覧数の中央値（直近28日）：{a.adjust.stats.filter((x) => x.posts > 0).map((x) => `${x.theme} ${Math.round(x.medianViews ?? 0)}（${x.posts}件）`).join("／")}
+                  </small>
+                )}
+                {a.adjust.last && (
+                  <small className="muted" style={{ display: "block" }}>
+                    前回：{when(a.adjust.last.at)} {a.adjust.last.reverted ? "（元に戻しました）" : a.adjust.last.applied ? "" : "（適用できませんでした）"} {a.adjust.last.reason}
+                    {a.adjust.last.applied && !a.adjust.last.reverted && (
+                      <button className="link" style={{ marginLeft: 6 }} onClick={() => run(() => client.api.revertRecommendation(a.adjust!.last!.id), "配分を元に戻しました")} data-testid={`adjust-revert-${a.accountId}`}>元に戻す</button>
+                    )}
+                  </small>
+                )}
+              </div>
+            )}
             {a.lastAuto && (
               <small className="muted" style={{ display: "block" }}>
                 最後の自動運用：{when(a.lastAuto.at)} {ACTION[a.lastAuto.action]}
