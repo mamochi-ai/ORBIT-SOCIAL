@@ -12,7 +12,7 @@ import { validateRatios, validateAutoAdjust } from "@/domain/persona";
 import { can, autoSlotCandidates, pickAutoTheme, autoBlockers } from "@/domain/automation";
 import { checkConflicts } from "@/domain/schedule";
 import { summarize, postInsights, toCsv, latestSnapshots, reactionsOf, rate } from "@/domain/analytics";
-import { DAY, HOUR, MIN, jstDate, jstMonth, type Clock } from "@/domain/time";
+import { DAY, HOUR, MIN, jstDate, jstMonth, jstParts, type Clock } from "@/domain/time";
 import { buildPrompt, parseCandidates, PROMPT_VERSION, type DraftCandidate } from "@/domain/generation";
 import { validateCsv } from "@/domain/csv";
 import { assignArm, evaluate, hourBand } from "@/domain/experiments";
@@ -21,6 +21,7 @@ import { isDecimal, toYen } from "@/domain/decimal";
 import { parseRss, newItems, canonicalUrl, hostAllowed } from "@/domain/rss";
 import { extractPageText, allowedHostsFrom } from "@/domain/page";
 import type { Usage } from "@/domain/pricing";
+import { proposeThemeAdjust, themeStats } from "@/domain/adjust";
 import { traceId, uuid } from "@/domain/ids";
 import type { Repo } from "./repo";
 import type { Adapters } from "./providers";
@@ -969,6 +970,56 @@ export class OrbitService {
     return out;
   }
 
+  /** Lv.4：この先の配分調整の見込み（いま判定したらどうなるか）。書き込みはしない */
+  async adjustProposal(accountId: string) {
+    const acc = await this.account(accountId);
+    const persona = await this.persona(acc.id);
+    const [posts, snaps] = await Promise.all([this.repo.list("posts", this.owner, { accountId: acc.id }), this.repo.list("post_snapshots", this.owner, { accountId: acc.id })]);
+    const latest = latestSnapshots(snaps);
+    const rows = posts
+      .filter((p) => p.state === "published" && p.publishedAt)
+      .map((p) => ({ theme: p.theme, publishedAt: p.publishedAt!, views: latest.get(p.id)?.views ?? null }));
+    const ratios = persona.rules.themeRatios;
+    const stats = themeStats(ratios.map((r) => r.theme), rows, this.c.clock.now());
+    return proposeThemeAdjust(ratios, acc.lv3Grant?.themes ?? [], stats);
+  }
+  /** 直近7日に自動調整（取り消し含む）があれば、その推奨。週1回までの判定に使う */
+  private async recentAutoAdjust(accountId: string) {
+    const weekAgo = new Date(this.c.clock.now().getTime() - 7 * DAY).toISOString();
+    return (await this.repo.list("recommendations", this.owner, { accountId }))
+      .filter((r) => r.kind === "theme_ratio" && r.createdAt >= weekAgo)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+  }
+  /**
+   * Lv.4 の自動調整。閲覧数の差が十分あるときだけ、許可テーマ内の配分を5ポイント動かす。
+   * 週1回まで（取り消した週も数える）。変更はキャラ設定の新しい版として残り、元に戻せる。
+   */
+  async autoAdjust(): Promise<{ applied: number; notes: string[] }> {
+    const out = { applied: 0, notes: [] as string[] };
+    const ws = await this.workspace();
+    if (!ws || ws.globalStop) return out;
+    for (const acc of await this.accounts()) {
+      if (!can(acc, "auto_adjust") || acc.paused) continue;
+      if (await this.recentAutoAdjust(acc.id)) continue;
+      const p = await this.adjustProposal(acc.id);
+      if (!p.ok) continue;
+      const persona = await this.persona(acc.id);
+      const rec = await this.repo.insert("recommendations", this.owner, {
+        accountId: acc.id, kind: "theme_ratio", reason: `Lv.4 自動調整：${p.reason}`,
+        beforeJson: { themeRatios: persona.rules.themeRatios }, afterJson: { themeRatios: p.after }, appliedAt: null, revertedAt: null,
+      });
+      try {
+        await this.applyRecommendation(rec.id, { auto: true });
+        out.applied++;
+        await this.audit("autoadjust.apply", rec.id, null, { accountId: acc.id, from: p.from, to: p.to });
+      } catch (e) {
+        out.notes.push(`${acc.name}：${(e as Error).message}`);
+        await this.audit("autoadjust.skip", acc.id, null, { accountId: acc.id, reason: (e as Error).message.slice(0, 200) });
+      }
+    }
+    return out;
+  }
+
   /**
    * 今日の様子：アカウントごとの自動運用の状態と、AI費用の実績（今日・今月）。
    * 費用は帳簿（AI API）から集計。USD記録は 金額×レート で円換算し、旧来の円推計はそのまま足す。
@@ -1006,6 +1057,25 @@ export class OrbitService {
     });
     const todayCosts = costs.filter((c) => c.date === today);
     const budget = await this.budgetStatus();
+    const recs = await this.repo.list("recommendations", this.owner);
+    const adjustOf = async (acc: Account) => {
+      if (!can(acc, "auto_adjust")) return null;
+      const last = recs
+        .filter((r) => r.accountId === acc.id && r.kind === "theme_ratio" && r.reason.startsWith("Lv.4"))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+      const weekAgo = new Date(now.getTime() - 7 * DAY).toISOString();
+      const p = await this.adjustProposal(acc.id);
+      const status = last && last.createdAt >= weekAgo
+        ? `次の調整は ${jstDate(new Date(Date.parse(last.createdAt) + 7 * DAY))} 以降`
+        : p.ok ? "次の判定で配分を調整する見込みです" : p.reason;
+      return {
+        status,
+        stats: p.stats,
+        last: last ? { id: last.id, at: last.createdAt, reason: last.reason.replace(/^Lv\.4 自動調整：/, ""), applied: !!last.appliedAt, reverted: !!last.revertedAt } : null,
+      };
+    };
+    const adjusts = new Map<string, Awaited<ReturnType<typeof adjustOf>>>();
+    for (const acc of accs) adjusts.set(acc.id, await adjustOf(acc));
     const rows = accs.map((acc) => {
       const mine = posts.filter((p) => p.accountId === acc.id);
       const blockers = this.c.adapters.text ? autoBlockers(ws, acc) : ["AI の APIキーを設定"];
@@ -1034,6 +1104,7 @@ export class OrbitService {
           : null,
         costTodayYen: round2(todayCosts.filter((c) => c.accountId === acc.id).reduce((a, c) => a + c.yen, 0)),
         costMonthYen: round2(costs.filter((c) => c.accountId === acc.id).reduce((a, c) => a + c.yen, 0)),
+        adjust: adjusts.get(acc.id) ?? null,
       };
     });
     return { today, month, globalStop: ws.globalStop, accounts: rows, cost: { today: total(todayCosts), month: total(costs), capYen: ws.monthlyCapYen, budgetUsedYen: budget.settledYen + budget.reservedYen } };
@@ -1050,7 +1121,16 @@ export class OrbitService {
     } catch (e) {
       auto = { error: (e as Error).message.slice(0, 200) };
     }
-    return { ...out, synced, auto };
+    // Lv.4 の配分調整は1時間に1回だけ判定する（週1回までの制限は autoAdjust 側）
+    let adjust: Awaited<ReturnType<OrbitService["autoAdjust"]>> | { error: string } | null = null;
+    if (jstParts(this.c.clock.now()).mm === 7) {
+      try {
+        adjust = await this.autoAdjust();
+      } catch (e) {
+        adjust = { error: (e as Error).message.slice(0, 200) };
+      }
+    }
+    return { ...out, synced, auto, adjust };
   }
 }
 
